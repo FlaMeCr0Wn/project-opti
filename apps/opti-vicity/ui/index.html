@@ -870,7 +870,7 @@ function aboutHtml(){
   + `<p>${L('Placa e VRAM, processador, RAM, o fps em média, o que viu de errado na imagem e o <code>game.log</code> (botão Logs).','Card and VRAM, CPU, RAM, average fps, anything wrong on screen and <code>game.log</code> (the Logs button).')}</p>`
   + h(L('Créditos','Credits'))
   + `<p class="small">${L('Baseado no VIctory (Marvisak). Portes e ideias de','Based on VIctory (Marvisak). Ports and ideas from')}: fxceless, codec-d (cool_fox), Op-lite, Yaekai, Dolberthi, zm0kie, trustno1-coder, gleaf-6, eikkapine, V.V., Marvis, Deliu Alexandru-Darius, Senchsus, Kevin, ProjectLeonida (mandy), Skunk, SandBar, ReVIctory. ${L('Arquivos do AMD FidelityFX: licença MIT da AMD.','AMD FidelityFX files: AMD\'s MIT licence.')}</p>`
-  + `<p class="small">${L('Código-fonte desta build: github.com/FlaMeCr0Wn/opti-vicity. Sem vínculo com a desenvolvedora ou a distribuidora do jogo.','Source of this build: github.com/FlaMeCr0Wn/opti-vicity. Not affiliated with the game\'s developer or publisher.')}</p>`
+  + `<p class="small">${L('Código-fonte desta build: github.com/FlaMeCr0Wn/project-opti. Sem vínculo com a desenvolvedora ou a distribuidora do jogo.','Source of this build: github.com/FlaMeCr0Wn/project-opti. Not affiliated with the game\'s developer or publisher.')}</p>`
   + `<details class="lic" ontoggle="if (this.open && !$('licText').textContent) send('license')"><summary>${L('Licença (GNU GPL v3 ou posterior)','Licence (GNU GPL v3 or later)')}</summary><pre id="licText"></pre></details>`;
 }
 function dim(){ $('win').classList.toggle('dim', ['sheet', 'controls', 'about'].some(id => $(id).classList.contains('on'))); }
