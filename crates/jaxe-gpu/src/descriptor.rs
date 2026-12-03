@@ -443,8 +443,8 @@ pub(crate) fn sync_heaps() {
         // since: a shader may pick them by index.
         let before = host.copied_before(frame);
         let of_tables = std::sync::atomic::AtomicU64::new(0);
-        crate::land::each_view(true, before.len().div_ceil(SYNC_AT_A_TIME), &|n| {
-            for &index in before.chunks(SYNC_AT_A_TIME).nth(n).unwrap_or_default() {
+        crate::land::each_view(true, before.len().div_ceil(sync_jobs().1), &|n| {
+            for &index in before.chunks(sync_jobs().1).nth(n).unwrap_or_default() {
                 if host.copied_tabled(index, frame) {
                     of_tables.fetch_add(1, Relaxed);
                 } else {
@@ -484,7 +484,7 @@ pub(crate) fn sync_heaps() {
         }
         spent[0] += since(began);
         // The marks' runs are short: more of them a job.
-        let per_job = if told.is_empty() { SYNC_PAGES } else { SYNC_PAGES.max(parts.len() / 48) };
+        let per_job = if told.is_empty() { sync_jobs().0 } else { sync_jobs().0.max(parts.len() / 48) };
         // A few pages a thread at a time: read, compared with what was last
         // seen there and sorted out, beside one another (14 ms a frame of one
         // thread at 160 pages, run faults-6).
@@ -591,8 +591,8 @@ pub(crate) fn sync_heaps() {
         }
         spent[1] += since(began);
         let began = std::time::Instant::now();
-        crate::land::each_view(true, make.len().div_ceil(SYNC_AT_A_TIME), &|n| {
-            for &index in make.chunks(SYNC_AT_A_TIME).nth(n).unwrap_or_default() {
+        crate::land::each_view(true, make.len().div_ceil(sync_jobs().1), &|n| {
+            for &index in make.chunks(sync_jobs().1).nth(n).unwrap_or_default() {
                 host.mirror(index, start + u64::from(index) * step, false);
             }
         });
@@ -642,6 +642,24 @@ const SYNC_PAGES: usize = 8;
 /// Records [`sync_heaps`] gives a thread at a time.
 #[cfg(windows)]
 const SYNC_AT_A_TIME: usize = 256;
+
+/// opti-vicity: pages and records [`sync_heaps`] gives a thread at a time.
+/// `JAXE_SYNC_FINE=1`: 2 and 64, so a round's dozen pages or so spread over
+/// more of the threads while the submission waits for it; else
+/// [`SYNC_PAGES`] and [`SYNC_AT_A_TIME`], as jaxe has them. (Ported from
+/// Belobug's VIctory-Belobug-AMD by way of our previous engine.)
+#[cfg(windows)]
+fn sync_jobs() -> (usize, usize) {
+    static FINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fine = *FINE.get_or_init(|| {
+        let on = std::env::var_os("JAXE_SYNC_FINE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("heaps' records round: 2 pages and 64 records a job (JAXE_SYNC_FINE=1)");
+        }
+        on
+    });
+    if fine { (2, 64) } else { (SYNC_PAGES, SYNC_AT_A_TIME) }
+}
 
 /// Since the last frame line, of [`sync_heaps`]: changed pages of placed
 /// shader-visible heaps looked at, slots on them, slots whose record was

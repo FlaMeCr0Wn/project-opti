@@ -605,6 +605,16 @@ struct Job {
 // SAFETY: as for `Lane`.
 unsafe impl Send for Job {}
 
+/// opti-vicity: the workers' thread priority, `JAXE_DSTORAGE_PRIORITY=<-2..2>` (unset or 0:
+/// normal, as jaxe has it). While a scene streams in, all workers unpack at once: in Skunk's
+/// crowded cutscene (62 ms a frame) 16 workers ran 10 ms a frame each beside 8 listing threads,
+/// and the threads a frame waits for stood "woken, not running yet" for 9.5 ms of each frame's
+/// chain. Below normal (-1) the workers take the processors nobody of the frame wants. (Ported
+/// from Skunk, GPL-3.0-or-later, by way of our previous engine.)
+fn worker_priority() -> i32 {
+    std::env::var("JAXE_DSTORAGE_PRIORITY").ok().and_then(|v| v.trim().parse::<i32>().ok()).map_or(0, |p| p.clamp(-2, 2))
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -635,15 +645,23 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let priority = worker_priority();
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || {
+                        if priority != 0 {
+                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            // SAFETY: this thread's own priority.
+                            unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                        }
+                        work(scheduler)
+                    })
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, priority, "dstorage: workers (JAXE_DSTORAGE_PRIORITY)");
     });
     Some(scheduler)
 }

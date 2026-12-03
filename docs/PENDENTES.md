@@ -61,6 +61,56 @@ Ordem para portar:
    - os itens das seções abaixo que valerem para a base nova.
 5. **Os interruptores do Skunk** (ele tem uns 13 de 50), um por vez, medidos.
 6. **AMD:** o `main` dele é só NVIDIA, e a versão AMD fica no ramo `amd`.
+7. **As nossas chaves antigas no jaxe (testes de 03/12, cidade, mesmo save, 3080 Ti).** Das 112 `VICTORY_`
+   do motor antigo (ded1567): 45 o jaxe já lê como `JAXE_`, 38 faltam (código só no motor antigo), 7 já não
+   eram lidas. Jogo travado nos 30 fps do console desde 03/12 (`JAXE_FPS_CAP=30`, sem `JAXE_TITLE_FPS`; a 60
+   houve bugs visuais). Medido por blocos jogando (linhas de fps do motor):
+
+   | Rodada | O que muda | fps | CPU preparando | cópias de volta | freio |
+   |---|---|---|---|---|---|
+   | A | base do jaxe | 21,4 | 30,0 ms | 13,2 ms | 56% |
+   | B | 14 chaves já no jaxe com os nossos valores antigos | 22,3 | 29,6 ms | 13,1 ms | 39% |
+   | C | B + `JAXE_AHEAD_WIDE=1` (portado) + reserva de targets solta após 6 s | 21,3 | 31,1 ms | 12,7 ms | 60% |
+   | D | C + `JAXE_SYNC_FINE=1` (portado) | 22,1 | 30,1 ms | 12,4 ms | 0% |
+
+   - Nenhuma perde desempenho; nenhuma ganha além do ruído. As 14 da B: `ASYNC_SUBMIT=1`, `WIDE_MERGE=1`,
+     `LIST_ALIAS_EXACT=1`, `SPANS_QUICK=1`, `WAIT_RESIDENT=0`, `EARLY_TEXTURES_MS=40`, `BAKE_TEXTURES_MS=10000`,
+     `CARD_WINDOWS_MB=512`, `LATE_WAIT_LISTS=1024`, `TEXTURE_ROOM_PERCENT=94`, `CARD_BUFFERS_MB=1024`,
+     `INDIRECT_BATCH=2`, `JOIN_COPIES=0`, `TEXTURE_NO_WAIT=1`.
+   - `AHEAD_WIDE` não muda nada: o envio antecipado leva 0,4 ms em média e nunca enche os 32 MB do jaxe.
+     `SYNC_FINE` também não: a rodada das tabelas custa ~1 ms por quadro com ou sem ela.
+   - Já no jaxe com outro nome: `GPU_RO_SKIP` (`JAXE_GPU_READ_ONLY_NO_BACK`, ligado; 0 MB nesta cena) e
+     `HEAP_SYNC_FIRST` (o jaxe pede a rodada no envio do título; espera 0,06 ms). Sem efeito aqui:
+     `OOM_SOFT` (0 falhas de memória), `PRESSURE_BY_CARD` (só com `HOST_PRESSURE` forçado),
+     `PARTIAL_RECHECK_FRAMES` (o jaxe relê no quadro seguinte quando vê escrita). Visuais, para depois:
+     `TEXTURE_LANDED`, `TEXTURE_MINLOD`.
+   - Lote de CPU (rodada E, num cache limpo, por medir): `JAXE_DSTORAGE_PRIORITY=-1` (workers do
+     DirectStorage abaixo do normal, do Skunk) e `JAXE_REFRESH_ONCE=1` (um trecho trazido em dia num envio
+     não é pedido de novo nele até uma escrita nossa cair ali; do fox/upstream), ambos portados e desligados
+     por padrão. `LIST_HOLD` o jaxe já tem (`JAXE_KEEP_BY_LIST`, ligado). Falta `TABLE_MEMO`.
+   - Na D o freio ficou em 0% porque o resto do PC usava ~3,6 GB a menos de commit, e o fps ficou igual:
+     o freio não é o que segura o fps.
+   - Onde vão os ~30 ms (rodada C): 10-18 ms nas etapas das listas (refreshes ~4, preludes ~2, cópias e
+     preenchimentos ~2), ~5 ms pondo os bytes do título sob escritas de voo, ~4,7 ms em cópias na placa,
+     ~3 ms perguntando o write-watch, ~1 ms nas tabelas; mais ~10 ms / ~50 MB subindo e ~13 ms voltando.
+8. **Do Darner (TrustNo1, GPL-3.0; cópia de 03/12 em `repos\codefloe.com--trustno1--darner`)**, a portar
+   nesta ordem, cada um atrás de uma chave `JAXE_`:
+   - `TITLE_PRIORITY_MAX=0` (`darner-hle/src/modules/kernel.rs` ~795-830): as 10 threads do título em
+     "highest" que giram esperando ficam em "normal" (o áudio, "time critical", fica). Ele: 44,7 → 40,8 ms
+     (6 núcleos, RTX 5070). O jaxe passa "highest" direto (`jaxe-hle/src/modules/kernel.rs`, `title_priority`);
+   - `COMMIT_GROWTH` (`darner-gpu/src/residency.rs` 36-110, ligado lá): o commit livre conta o quanto o
+     arquivo de paginação gerenciado pelo sistema ainda cresce. Aqui ele é gerenciado pelo sistema; o jaxe
+     olha só `ullAvailPageFile`, então o freio de 4 GB dispara antes da hora (mas a D mostrou que o freio
+     não segura o fps: o ganho seria em texturas, não em fps);
+   - `RANGE_MEMO` (`shadow.rs`, ligado lá): não reler da memória do título um trecho já copiado inteiro
+     (até 19 vezes por quadro; ~60 MB/quadro);
+   - `LAZY_NARROW=1` + `LAZY_COMPARE_MB=64` (`host/lazy.rs`, 313 linhas): no heap de constantes de 174 MB só
+     os pedaços escritos há pouco contam como escritos por voos (ele: -5,5 ms de planejamento por quadro);
+   - depois, maiores: `CARD_CPU_FILE` (espelhos como arquivos, fora do commit), `PAGE_BUFFERS=3`,
+     `HEAP_TWIN` + `CBV_ALIGN`, `SUBMIT_SPLIT=2`.
+   - Não servem: `TEX_PARK` (manda texturas para a RAM, que é o nosso limite); `low_commit.rs` (só um aviso
+     na tela) e `heap_order.rs` (correção de pele preta). `POOL_SMALL`, `ALIAS_TARGETS` e
+     `RESIDENCY_PRIORITY` estão desligados lá por artefatos ou quedas.
 
 ---
 

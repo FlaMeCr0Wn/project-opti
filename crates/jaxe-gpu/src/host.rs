@@ -11508,7 +11508,35 @@ struct Batch {
     touches: Vec<Touch>,
     /// Made by [`Batch::reused`] ([`batch_kept`]): the walks above are used.
     kept: bool,
+    /// opti-vicity ([`refresh_once`]): copies (by address) a flush of this
+    /// submission brought up to date, and the range, until a step of ours
+    /// writes title memory there.
+    once: ByCopy<(usize, usize)>,
 }
+
+/// opti-vicity (`JAXE_REFRESH_ONCE=1`; off unless set): a copy's range
+/// brought up to date by a flush of a submission is not asked again in it
+/// until a step of ours writes title memory there. A title copy trims only
+/// the range it overlaps (the larger side stays), and what a flush brought up
+/// to date joins the skip. What the title's other threads write meanwhile is
+/// taken by the next submission (as `watch::once` has it). In the engine this
+/// comes from (cool_fox's line, run-103): 19,922 refresh steps a frame became
+/// 7,593 refreshes in 64 flushes, 6,480 of them finding nothing new. (Fox
+/// port C2, from victory-dev / upstream VIctory 6d021fe, GPL-3.0, by way of
+/// our previous engine.)
+fn refresh_once() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("JAXE_REFRESH_ONCE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("a copy's range brought up to date in a submission is not asked again in it until a step writes title memory there (JAXE_REFRESH_ONCE=1)");
+        }
+        on
+    })
+}
+
+/// Since the last frame-rate line: refreshes [`refresh_once`] left out.
+pub(crate) static ONCE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether a submission's [`Batch`] is kept, emptied with its room, for the
 /// thread's next submission, and one walk over the steps finds the spans of
@@ -12202,6 +12230,7 @@ impl Batch {
         self.placed.clear();
         self.fills.clear();
         self.ahead.clear();
+        self.once.clear();
         self.front = false;
         self.spans.clear();
         self.spans_at.clear();
@@ -12258,6 +12287,12 @@ impl Batch {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
         if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
+            return;
+        }
+        // (opti-vicity, `JAXE_REFRESH_ONCE`) Brought up to date by a flush of
+        // this submission, and no step of ours wrote title memory there since.
+        if refresh_once() && self.once.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
+            ONCE_SKIPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
         match self.index.get(&key) {
@@ -12325,7 +12360,46 @@ impl Batch {
     fn title_written(&mut self) {
         self.flush();
         self.ahead.clear();
+        self.once.clear();
         self.textures.clear();
+    }
+
+    /// (opti-vicity, [`refresh_once`]) A write of ours into `[at, at + len)`:
+    /// of a copy brought up to date in this submission that holds some of
+    /// those bytes, the larger part beside them stays so.
+    fn once_written(&mut self, at: usize, len: usize) {
+        if self.once.is_empty() {
+            return;
+        }
+        let end = at + len;
+        self.once.retain(|_, entry| {
+            let (from, to) = *entry;
+            if end <= from || to <= at {
+                return true;
+            }
+            let (left, right) = (at.saturating_sub(from), to.saturating_sub(end));
+            if left >= right {
+                entry.1 = from + left;
+            } else {
+                entry.0 = end;
+            }
+            entry.0 < entry.1
+        });
+    }
+
+    /// (opti-vicity, [`refresh_once`]) `[from, to)` of the copy `key` is up to
+    /// date in this submission: kept with what was, joined if they touch, else
+    /// the larger of the two.
+    fn brought(&mut self, key: usize, from: usize, to: usize) {
+        if from >= to {
+            return;
+        }
+        let entry = self.once.entry(key).or_insert((from, to));
+        if from <= entry.1 && entry.0 <= to {
+            (entry.0, entry.1) = (entry.0.min(from), entry.1.max(to));
+        } else if to - from > entry.1 - entry.0 {
+            *entry = (from, to);
+        }
     }
 
     /// [`Batch::title_written`] before a step that writes title memory
@@ -12339,6 +12413,7 @@ impl Batch {
         }
         self.flush();
         self.textures.clear();
+        self.once_written(at, len);
         self.forget_ahead(written_places(at, len).as_deref());
     }
 
@@ -12712,6 +12787,16 @@ impl Batch {
         // and any thread woken. (Thousands of them, the heap's buffer views
         // once a frame: on the threads, below.)
         const FEW: usize = 256;
+        // (opti-vicity, `JAXE_REFRESH_ONCE`) What this flush brings up to date
+        // is not asked again in the submission until a step writes title
+        // memory there (noted now: the flush is done before the next step).
+        if refresh_once() {
+            let done: Vec<(usize, usize, usize)> =
+                self.refreshes.iter().map(|(shadow, from, to)| (std::sync::Arc::as_ptr(shadow) as usize, *from, *to)).collect();
+            for (key, from, to) in done {
+                self.brought(key, from, to);
+            }
+        }
         let light = crate::watch::light();
         // Renderer port #6: looked at on the threads beside, below.
         let beside = light && crate::watch::port_guard_plan() && wide_refresh() && self.refreshes.len() >= 4;

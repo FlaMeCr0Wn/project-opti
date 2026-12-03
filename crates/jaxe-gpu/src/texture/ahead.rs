@@ -30,11 +30,62 @@ const PENDING: u8 = 1;
 const DONE: u8 = 2;
 pub(crate) const LISTED: u8 = 3;
 
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// opti-vicity: `JAXE_AHEAD_WIDE=1` keeps more uploads on their way by the
+/// PC's free memory, in 32 MB batches, on 3 threads (ported from Skunk,
+/// GPL-3.0-or-later, by way of our previous engine). Off unless set.
+fn wide() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("JAXE_AHEAD_WIDE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("uploads ahead: more in flight by the PC's free memory, 32 MB batches, 3 threads (JAXE_AHEAD_WIDE=1)");
+        }
+        on
+    })
+}
+
 /// Bytes of title memory on their way at most: past it uploads go into the
-/// lists, as before.
-const MOST: u64 = 96 << 20;
-/// Bytes and textures of one submission at most.
-const BATCH: (u64, usize) = (16 << 20, 64);
+/// lists, as before. `JAXE_AHEAD_MB` (8-1024) sets it outright; else
+/// [`most_by`].
+fn most() -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    if let Some(mb) = *ASKED.get_or_init(|| std::env::var("JAXE_AHEAD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok())) {
+        return mb.clamp(8, 1024) * MIB;
+    }
+    most_by(wide(), crate::residency::limited_host_ram(), crate::residency::headroom())
+}
+
+/// Without `wide` 32 MB on a PC of 32 GB or less and 96 MB on others, as
+/// jaxe has it; with it by `headroom` (the less of free physical memory and
+/// free commit, `None` not sampled yet). The staging is the PC's upload
+/// memory; the textures it fills are made already, so the card's room does
+/// not change with it.
+fn most_by(wide: bool, limited: bool, headroom: Option<u64>) -> u64 {
+    if !wide {
+        return if limited { 32 * MIB } else { 96 * MIB };
+    }
+    match headroom {
+        Some(free) if free >= 8 * GIB => 128 * MIB,
+        Some(free) if free >= 4 * GIB => 96 * MIB,
+        Some(free) if free >= 2 * GIB => 64 * MIB,
+        Some(_) => 32 * MIB,
+        None if limited => 64 * MIB,
+        None => 96 * MIB,
+    }
+}
+
+/// Bytes and textures of one submission at most (16 MB without `wide`).
+fn batch(wide: bool) -> (u64, usize) {
+    if wide { (32 * MIB, 64) } else { (16 * MIB, 64) }
+}
+
+/// Threads of the copy queue (2 without `wide`).
+fn worker_count(wide: bool) -> usize {
+    if wide { 3 } else { 2 }
+}
 
 /// Whether it is on (`JAXE_UPLOAD_AHEAD`; off).
 pub(crate) fn on() -> bool {
@@ -104,7 +155,7 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
     }
-    let most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
+    let most = most();
     if !crate::residency::allow_staging_growth(false)
         || BYTES.load(Relaxed) >= most
         || copy.flags() & 0x7 != 0
@@ -203,7 +254,7 @@ fn workers() -> Option<&'static ID3D12CommandQueue> {
                     })
                     .ok()?
             };
-            for n in 0..2 {
+            for n in 0..worker_count(wide()) {
                 let worker = Worker::new(&host.device, queue.clone()).ok()?;
                 std::thread::Builder::new().name(format!("uploads ahead {n}")).spawn(move || worker.work()).ok()?;
             }
@@ -245,7 +296,8 @@ impl Worker {
                     queue = QUEUE.1.wait(queue).unwrap_or_else(|e| e.into_inner());
                 }
                 let mut bytes = 0;
-                while bytes < BATCH.0 && jobs.len() < BATCH.1
+                let batch = batch(wide());
+                while bytes < batch.0 && jobs.len() < batch.1
                     && let Some(job) = queue.pop_front()
                 {
                     bytes += job.staging.read as u64;
@@ -363,6 +415,22 @@ pub(crate) fn fresh() -> AtomicU8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without `JAXE_AHEAD_WIDE` the uploads ahead keep jaxe's limits.
+    #[test]
+    fn uploads_ahead_scale_with_the_pcs_free_memory() {
+        assert_eq!(most_by(false, true, Some(20 * GIB)), 32 * MIB);
+        assert_eq!(most_by(false, false, None), 96 * MIB);
+        assert_eq!(most_by(false, false, Some(GIB)), 96 * MIB);
+        assert_eq!(most_by(true, true, Some(9 * GIB)), 128 * MIB);
+        assert_eq!(most_by(true, true, Some(5 * GIB)), 96 * MIB);
+        assert_eq!(most_by(true, true, Some(3 * GIB)), 64 * MIB);
+        assert_eq!(most_by(true, true, Some(GIB)), 32 * MIB);
+        assert_eq!(most_by(true, true, None), 64 * MIB);
+        assert_eq!(batch(true), (32 * MIB, 64));
+        assert_eq!(batch(false), (16 * MIB, 64));
+        assert_eq!((worker_count(true), worker_count(false)), (3, 2));
+    }
 
     /// The texels of a placed texture arrive by the copy queue, all levels of
     /// them, and what waits for them is called then; a second asking finds the

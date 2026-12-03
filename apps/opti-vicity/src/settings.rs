@@ -438,10 +438,9 @@ const PLAY: &[(&str, &str)] = &[
     ("JAXE_TITLE_PRIORITIES", "0"),
     ("JAXE_UPLOAD_AHEAD", "1"),
     ("JAXE_VIPATCH_NO_60", "1"),
-    // jaxe's release of 2026-12-03: the game itself at 40 frames a second, and the frame cap at 40
-    // (the F1 menu changes the cap; its saved value goes over this one).
-    ("JAXE_TITLE_FPS", "40"),
-    ("JAXE_FPS_CAP", "40"),
+    // The game at its own 30 frames a second, as it was made for the consoles (VIPATCH_NO_60 above, no
+    // JAXE_TITLE_FPS), and the frame cap at 30 (the F1 menu changes the cap; its saved value goes over this one).
+    ("JAXE_FPS_CAP", "30"),
     ("JAXE_WC_NO_BACK", "1"),
     ("JAXE_WIDE_BACK", "1"),
 ];
