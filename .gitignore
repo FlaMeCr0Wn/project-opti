@@ -12,7 +12,7 @@
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)
-/victory.toml
+/jaxe.toml
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
@@ -46,7 +46,7 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/victory-formats/src/bcpack-tables.bin
+!/crates/jaxe-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -76,15 +76,15 @@
 *.swp
 Thumbs.db
 .DS_Store
+/target-next
 
-# The launcher remembers the game folder here (a local path: not for the repository)
+# NVIDIA's own files (scripts/get-nvidia-sdks.ps1 fetches them from NVIDIA; never part of this repository)
+/nvidia-sdk/
+# What the F1 menu saved
+/jaxe-settings.txt
+# opti-vicity: our own build folders and local test files
+/target-share/
+/target-diag/
 game-folder.txt
 /runs/
 /run.log
-
-# Local builds of the shareable exe (paths remapped)
-/target-share/
-/target-diag/
-
-# NVIDIA's DLSS files (the launcher fetches them): NVIDIA's licence, never committed or shipped
-/nvidia-sdk/

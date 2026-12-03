@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 # Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
+# opti-vicity: the launcher joins the workspace again once it drives this engine.
+exclude = ["tests/fixtures", "apps/opti-vicity"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,15 +14,17 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-victory-core = { path = "crates/victory-core" }
-victory-pe = { path = "crates/victory-pe" }
-victory-loader = { path = "crates/victory-loader" }
-victory-hle = { path = "crates/victory-hle" }
-victory-gpu = { path = "crates/victory-gpu" }
-victory-shader = { path = "crates/victory-shader" }
-victory-formats = { path = "crates/victory-formats" }
-victory-pipeline = { path = "crates/victory-pipeline" }
-victory-game = { path = "crates/victory-game" }
+jaxe-core = { path = "crates/jaxe-core" }
+jaxe-pe = { path = "crates/jaxe-pe" }
+jaxe-loader = { path = "crates/jaxe-loader" }
+jaxe-hle = { path = "crates/jaxe-hle" }
+jaxe-gpu = { path = "crates/jaxe-gpu" }
+jaxe-shader = { path = "crates/jaxe-shader" }
+jaxe-formats = { path = "crates/jaxe-formats" }
+jaxe-pipeline = { path = "crates/jaxe-pipeline" }
+jaxe-game = { path = "crates/jaxe-game" }
+jaxe-menu = { path = "crates/jaxe-menu" }
+jaxe-lua = { path = "crates/jaxe-lua" }
 
 # External crates
 anyhow = "1.0.104"
@@ -37,12 +40,15 @@ windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
 memchr = "2.8.3"
+mimalloc = { version = "0.1.52", default-features = false }
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 tempfile = "3.27.0"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
+# The Lua modding API (`crates/jaxe-lua`): Lua 5.4 built from source (MIT).
+mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -71,14 +77,17 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# The whole program optimised as one: the frame is CPU-bound (the submitting
-# thread, refreshes, the translator), and LTO lets hot calls across crates
-# (victory-gpu, victory-hle, victory-shader) be inlined.
-lto = "fat"
-codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p victory --features diagnostics`),
+# feature (`cargo build --profile diag -p jaxe --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
+
+# jaxe: the build to play with. The diag build's code and switches (the launchers' settings are diagnostics
+# switches), optimized across crates: thin LTO and one code generation unit per crate. It takes several minutes to
+# build, so development stays on `diag`. `cargo build --profile play -p jaxe --features diagnostics[,dlss]`.
+[profile.play]
+inherits = "diag"
+lto = "thin"
+codegen-units = 1

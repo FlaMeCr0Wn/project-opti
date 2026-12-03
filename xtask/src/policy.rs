@@ -10,23 +10,23 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (The translator's one file is 570 KiB of source.)
-const MAX_FILE_SIZE: usize = 640 * 1024;
+// (opti-vicity: jaxe's translator lowering and GPU host are 750 KiB of source each; 1 MiB leaves room.)
+const MAX_FILE_SIZE: usize = 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
-    // Text: the launcher's page and our own brand drawings (docs/brand).
+    // opti-vicity: the launcher's page and our own brand drawings (docs/brand).
     "html", "svg",
 ];
-/// Binary files of our own, by exact path: the launcher's icon (drawn from
+/// opti-vicity: binary files of our own, by exact path: the launcher's icon (drawn from
 /// docs/brand/opti-vicity-icon.svg). Only the size limit applies to them.
 const OWN_BINARIES: &[&str] = &["apps/opti-vicity/assets/icon.ico"];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
-    ".victory-root",
+    ".jaxe-root",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
@@ -34,10 +34,16 @@ const ALLOWED_NAMES: &[&str] = &[
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/victory-formats/src/bcpack-tables.bin",
-    "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
-)];
+const EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "crates/jaxe-formats/src/bcpack-tables.bin",
+        "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
+    ),
+    (
+        "crates/jaxe-gpu/src/indirect/amplify_dxil.rs",
+        "jaxe's own amplification shader (its amplify.hlsl) compiled by DXC into a byte array: no title code (opti-vicity, 2026-12-02)",
+    ),
+];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[

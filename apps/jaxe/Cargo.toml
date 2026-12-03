@@ -1,0 +1,42 @@
+[package]
+name = "jaxe"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaxe-core.workspace = true
+jaxe-pe.workspace = true
+jaxe-loader.workspace = true
+jaxe-hle.workspace = true
+jaxe-gpu.workspace = true
+jaxe-lua.workspace = true
+jaxe-menu.workspace = true
+jaxe-shader = { workspace = true, features = ["host"] }
+jaxe-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+
+[features]
+# NVIDIA DLSS for the title's upscale (JAXE_UPSCALE=dlss); needs JAXE_DLSS_SDK.
+dlss = ["jaxe-gpu/dlss"]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "jaxe-core/diagnostics",
+    "jaxe-hle/diagnostics",
+    "jaxe-loader/diagnostics",
+    "jaxe-shader/diagnostics",
+]
+
+# mimalloc as the process allocator (off by default: the system allocator).
+mimalloc = ["jaxe-hle/mimalloc"]
+
+[lints]
+workspace = true
