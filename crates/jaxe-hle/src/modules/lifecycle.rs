@@ -111,6 +111,7 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let name = our_name(parent, name);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -120,6 +121,13 @@ pub extern "system" fn CreateWindowExW(
     hook(hwnd);
     borderless_at_start(hwnd, parent, style);
     hwnd
+}
+
+/// opti-vicity: the name a title window is created with: ours ("opti vicity", as the caption
+/// the frame meter writes later; the title's was "Americas" until then) for a top-level one with
+/// a name, else the title's; `JAXE_CAPTION_GAME=1` keeps the title's.
+fn our_name(parent: HWND, name: PCWSTR) -> PCWSTR {
+    if parent.is_null() && !name.is_null() && !jaxe_gpu::shell::caption_game() { w!("opti vicity") } else { name }
 }
 
 /// See [`CreateWindowExW`].
@@ -138,6 +146,8 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    // opti-vicity: a title window gets our name from the start (as `CreateWindowExW`).
+    let name = if parent.is_null() && !name.is_null() && !jaxe_gpu::shell::caption_game() { windows_sys::core::s!("opti vicity") } else { name };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(

@@ -2,8 +2,7 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 # Fixtures are standalone crates built on demand by integration tests.
-# opti-vicity: the launcher joins the workspace again once it drives this engine.
-exclude = ["tests/fixtures", "apps/opti-vicity"]
+exclude = ["tests/fixtures"]
 
 [workspace.package]
 version = "0.1.0"

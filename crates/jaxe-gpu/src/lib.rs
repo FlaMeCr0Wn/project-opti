@@ -53,6 +53,14 @@ pub mod frame;
 mod book;
 #[cfg(windows)]
 mod host;
+/// opti-vicity: our performance overlay (F10) in place of jaxe's stats panel, and its canvas.
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod pixels;
+/// opti-vicity: the game window's name, caption, icons and title bar.
+#[cfg(windows)]
+pub mod shell;
 
 /// LOCAL (11/26): the F1 settings menu is shown (host/menu.rs): the title gets no keyboard.
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

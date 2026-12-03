@@ -9,6 +9,15 @@ use std::path::{Path, PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     label();
+    // The engine's Agility SDK exports, as apps/jaxe/build.rs gives jaxe.exe
+    // (see there): Direct3D 12 reads them from the process's executable, which
+    // is this one, and must see the version the engine sets first thing.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
+        println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

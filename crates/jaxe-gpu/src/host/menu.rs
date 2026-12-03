@@ -80,7 +80,7 @@ const ITEMS: &[Item] = &[
     // jaxe: the title's window borderless over its monitor from the start (jaxe-hle's lifecycle.rs); Alt+Enter
     // switches while it runs either way.
     Item { var: "JAXE_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
-    Item { var: "JAXE_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
+    Item { var: "JAXE_FPS_LINE", label: "FPS AT THE TOP", values: &[("", "OFF"), ("1", "ON")], live: true },
     // The title's own pace is 60 with the loader's frame-rate patch (`jaxe-loader`'s `vipatch.rs`), which is always on.
     Item { var: "JAXE_FPS_CAP", label: "FRAME RATE CAP", values: &[("", "GAME (60)"), ("30", "30"), ("40", "40"), ("45", "45"), ("60", "60"), ("120", "120"), ("0", "NONE")], live: true },
     Item { var: "JAXE_BVH_BUILDER", label: "RAY TRACING (REAL LIGHTING)", values: &[("", "OFF"), ("1", "ON")], live: false },
@@ -94,7 +94,9 @@ const ITEMS: &[Item] = &[
     Item { var: "JAXE_MENU_SMOOTH_MOTION", label: "SMOOTH MOTION", values: &[("1", "ON"), ("0", "OFF")], live: false },
     Item { var: "JAXE_MENU_CONSOLE", label: "CONSOLE", values: &[("series-s", "SERIES S"), ("series-x", "SERIES X")], live: false },
     Item { var: "JAXE_ADAPTER", label: "GRAPHICS CARD", values: &[("", "WINDOWS DEFAULT"), ("#0", "CARD 0"), ("#1", "CARD 1"), ("#2", "CARD 2")], live: false },
-    Item { var: "JAXE_PANEL", label: "STATS PANEL (F3)", values: UNSET_ON, live: true },
+    // opti-vicity: our overlay (`crate::overlay`, F10) in place of jaxe's stats panel (F3, `JAXE_PANEL`).
+    Item { var: "JAXE_OVERLAY", label: "PERFORMANCE OVERLAY (F10)", values: &[("", "ON"), ("0", "OFF")], live: true },
+    Item { var: "JAXE_OVERLAY_STYLE", label: "OVERLAY STYLE", values: &[("", "PANEL"), ("bar", "BAR"), ("detailed", "DETAILED")], live: true },
     Item { var: "JAXE_RELAY", label: "RELAY (SPEED, TRIANGLES)", values: &[("2", "2"), ("1", "1"), ("0", "0 OFF")], live: false },
     Item { var: "JAXE_RELAY_COPY", label: "RELAY COPY QUEUE", values: OFF_ON, live: false },
     Item { var: "JAXE_FETCH_CHECK", label: "FETCH CHECK", values: OFF_ON, live: false },
@@ -134,10 +136,10 @@ fn get(var: &str) -> String {
 }
 
 /// Whether the frame-rate line is shown at the top while the menu is closed
-/// (`JAXE_FPS_LINE=0`: not; the menu changes it).
+/// (opti-vicity: `JAXE_FPS_LINE=1` only, our overlay shows the frame rate; the menu changes it).
 fn fps_line_on() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
-    ON.get_or_init(|| AtomicBool::new(std::env::var_os("JAXE_FPS_LINE").is_none_or(|v| v != "0")))
+    ON.get_or_init(|| AtomicBool::new(std::env::var_os("JAXE_FPS_LINE").is_some_and(|v| v == "1")))
 }
 
 /// That line: the frames rendered a second and, while frame generation shows more, those shown.
@@ -445,14 +447,17 @@ impl Menu {
             crate::frame::set_cap(value);
         }
         if var == "JAXE_FPS_LINE" {
-            fps_line_on().store(value != "0", Ordering::Relaxed);
+            fps_line_on().store(value == "1", Ordering::Relaxed);
         }
         if var == "JAXE_PRESENT_SCALE" {
             crate::aspect::changed();
         }
-        if var == "JAXE_PANEL" {
-            #[cfg(feature = "diagnostics")]
-            super::panel::shown().store(!value.is_empty(), Ordering::Relaxed);
+        if var == "JAXE_OVERLAY" {
+            crate::overlay::set_visible(value != "0");
+        }
+        if var == "JAXE_OVERLAY_STYLE" {
+            crate::overlay::set_style(crate::overlay::style_of(value));
+            crate::overlay::set_visible(true);
         }
     }
 
@@ -465,9 +470,9 @@ impl Menu {
                 continue;
             }
             self.values[i] = match item.var {
-                #[cfg(feature = "diagnostics")]
-                "JAXE_PANEL" if super::panel::shown().load(Ordering::Relaxed) => "1".to_owned(),
-                "JAXE_PANEL" => String::new(),
+                "JAXE_OVERLAY" if crate::overlay::visible() => String::new(),
+                "JAXE_OVERLAY" => "0".to_owned(),
+                "JAXE_OVERLAY_STYLE" => crate::overlay::picked_name().to_owned(),
                 var => get(var),
             };
         }
@@ -514,6 +519,17 @@ impl Menu {
     /// Starts play.ps1 again in a new console, a few seconds on, and ends this run.
     fn restart(&mut self) {
         use std::os::windows::process::CommandExt;
+        // opti-vicity: `JAXE_MENU_RESTART=1`, the launcher that started the game starts it again
+        // when this run ends with code 82 (the settings are saved already). Ended as below.
+        if std::env::var_os("JAXE_MENU_RESTART").is_some_and(|v| v == "1") {
+            tracing::info!("settings menu: restarting through the launcher");
+            // SAFETY: this process, with nothing of its own left to save.
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                TerminateProcess(GetCurrentProcess(), 82);
+            }
+            std::process::exit(82);
+        }
         let Some(play) = std::env::var_os("JAXE_MENU_PLAY") else {
             self.note = "SAVED. RESTART PLAY.PS1 YOURSELF".to_owned();
             return;

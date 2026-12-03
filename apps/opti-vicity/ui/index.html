@@ -474,10 +474,10 @@
   </div></div>
 
   <div class="modal" id="warm"><div class="dlg">
-    <h3 data-en="Prepare shaders first?">Preparar os shaders antes?</h3>
+    <h3 data-en="Compile the pipelines first?">Compilar os pipelines antes?</h3>
     <p id="warmTxt"></p>
-    <div class="opt on" data-w="prep"><input type="radio" name="w" checked tabindex="-1"><div><b data-en="Prepare everything · recommended">Preparar tudo · recomendado</b><small id="warmPrepS"></small></div></div>
-    <div class="opt" data-w="play"><input type="radio" name="w" tabindex="-1"><div><b data-en="Play anyway">Jogar assim mesmo</b><small data-en="Some things may not show correctly, and the game can stall up to 2 s the first time in each area.">Algumas coisas podem não aparecer corretamente, e o jogo pode travar até 2 s na primeira vez em cada área.</small></div></div>
+    <div class="opt on" data-w="prep"><input type="radio" name="w" checked tabindex="-1"><div><b data-en="Compile everything, then play · recommended">Compilar tudo e depois jogar · recomendado</b><small id="warmPrepS"></small></div></div>
+    <div class="opt" data-w="play"><input type="radio" name="w" tabindex="-1"><div><b data-en="Play without compiling">Jogar sem compilar</b><small data-en="The game opens now and compiles each pipeline the first time it is needed: stalls of up to 10 s the first time in each area. You can compile everything later (Prepare).">O jogo abre agora e compila cada pipeline na primeira vez que precisar: travadas de até 10 s na primeira vez em cada área. Dá para compilar tudo depois (Preparar).</small></div></div>
     <div class="note" id="warmNv" hidden></div>
     <label class="chk"><input type="checkbox" id="warmNoAsk"> <span data-en="Don't ask again">Não perguntar de novo</span></label>
     <div class="acts"><button class="btn" onclick="closeModal('warm')" data-en="Cancel">Cancelar</button><button class="btn play sm" onclick="warmGo()" data-en="Continue">Continuar</button></div>
@@ -541,7 +541,8 @@ function leftInfo(){
   const done = sh.known - sh.left;
   return {done, left: sh.left, known: sh.known, pct: Math.floor(done * 100 / sh.known)};
 }
-function minutes(left){ return Math.max(1, Math.round(left / 2500)); }
+// About 500 a minute: jaxe's pipelines as measured on 2026-12-02 (RTX 3080 Ti, 8 processes, the drawn ones first).
+function minutes(left){ return Math.max(1, Math.round(left / 500)); }
 // Time left in a phase, from its rate so far (after 20 s of it).
 let RATE = null;
 function eta(m){
@@ -705,20 +706,24 @@ function renderMeter(){
 function play(){
   const li = leftInfo();
   const skip = !!(S.cfg && S.cfg.skip_prepare);
-  if (S.firstRun && !skip) { FR = true; STEP = 0; renderFirst(); send('play'); return; }
+  // Many left (the first time too): compile them all first, or play without compiling.
   if (li && li.left >= 1000 && !S.noask && !skip) {
-    $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('shaders para preparar. Sem eles, cada área nova compila os seus na hora.','shaders left to prepare. Without them each new area compiles its own on the spot.')}`;
+    $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('pipelines para compilar. Sem eles, cada área nova compila os seus na hora.','pipelines left to compile. Without them each new area compiles its own on the spot.')}`;
     $('warmPrepS').textContent = `~${minutes(li.left)} min ${L('uma vez · usa a CPU · se for interrompido, continua de onde parou','once · uses the CPU · if interrupted, it goes on where it stopped')}`;
     const nv = nvNote(); $('warmNv').hidden = !nv; $('warmNv').innerHTML = nv;
     $('warmNoAsk').checked = false; pickOpt(document.querySelector('.opt[data-w=prep]'));
     $('warm').classList.add('on'); return;
   }
+  if (S.firstRun && !skip) { FR = true; STEP = 0; renderFirst(); }
   send('play');
 }
 function warmGo(){
   const w = document.querySelector('.opt.on').dataset.w;
   if ($('warmNoAsk').checked) send('ask|0');
-  closeModal('warm'); send(w === 'prep' ? 'prepare' : 'play');
+  closeModal('warm');
+  // Compile everything, then play; or play now with the pipelines made in the game.
+  if (w === 'prep') { if (S.firstRun) { FR = true; STEP = 0; renderFirst(); } send('prepplay'); }
+  else send('playnow');
 }
 function prepBtn(){
   if (S && S.busy !== 'preparing' && S.firstRun) { FR = true; STEP = 0; renderFirst(); }

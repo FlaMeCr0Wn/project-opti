@@ -33,9 +33,12 @@ mod work;
 fn main() {
     // The engine lives in this exe: run with an engine command (as the
     // launcher starts it, and as the engine starts itself again) it is the
-    // engine, the same as `victory.exe` with those arguments.
-    if engine_command(std::env::args_os().nth(1).as_deref()) {
-        std::process::exit(match victory::main() {
+    // engine, the same as `jaxe.exe` with those arguments (and its audio
+    // recorder, started again with no arguments but `JAXE_AUDIO_CAPTURE_OF`).
+    if engine_command(std::env::args_os().nth(1).as_deref())
+        || std::env::var_os("JAXE_AUDIO_CAPTURE_OF").is_some()
+    {
+        std::process::exit(match jaxe::main() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("Error: {e:?}");
@@ -44,7 +47,7 @@ fn main() {
         });
     }
     // The launcher's window is DPI-aware; the engine's (above) is not, as
-    // `victory.exe` never was (its window's size and the title's input are
+    // `jaxe.exe` is not (its window's size and the title's input are
     // in unscaled pixels). So it is set here, not in the manifest.
     // SAFETY: a plain call, before any window.
     unsafe {

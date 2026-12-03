@@ -13,8 +13,18 @@ use anyhow::{Context, Result};
 use jaxe_hle::known_pipelines as known;
 
 /// Pipelines a process makes before another takes its place: the compiler's
-/// and the translations' memory goes with it.
-const AT_ONCE: usize = 40;
+/// and the translations' memory goes with it. (opti-vicity: 150, as in our
+/// previous engine since eb09b0c; it was 40. Each process costs about a second
+/// before its first pipeline is made, the device and the driver's compiler
+/// started, measured 2026-12-02: some 2,200 starts for 88k pipelines at 40.)
+/// `JAXE_WARM_AT_ONCE` sets it for a test.
+const AT_ONCE: usize = 150;
+
+/// [`AT_ONCE`], or `JAXE_WARM_AT_ONCE`.
+fn at_once() -> usize {
+    std::env::var("JAXE_WARM_AT_ONCE").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(AT_ONCE)
+}
+
 /// A pipeline that takes longer is taken for one the compiler hangs on.
 const LONGEST: Duration = Duration::from_secs(180);
 
@@ -26,7 +36,8 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>, store: bool) -> Result<()> {
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>, store: bool, count: bool) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return if store { store_these(&dir, &these) } else { make(&dir, &these) };
@@ -68,6 +79,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
+    // opti-vicity: `--count`, for the launcher: how many are left, nothing made.
+    if count {
+        println!("left {} of {}", all.len(), keys.len());
+        return Ok(());
+    }
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
@@ -77,7 +93,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         bad.len(),
         all.len()
     );
-    let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
+    let chunks: Vec<&[usize]> = all.chunks(at_once()).collect();
     let next = AtomicUsize::new(0);
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
@@ -99,7 +115,8 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             state.0.push(ms);
                             state.1 += usize::from(!there);
                             let count = state.0.len();
-                            if count.is_multiple_of(1000) {
+                            // (opti-vicity: every 50, for the launcher's bar; it was every 1000.)
+                            if count.is_multiple_of(50) {
                                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
                             }
                             drop(state);

@@ -1,3 +1,4 @@
+//! opti-vicity: off unless `JAXE_PANEL=1`, our overlay (`crate::overlay`) in its place.
 //! upstream the stats overlay on the picture (on by default; `JAXE_PANEL=0` off; F3 shows and hides
 //! it while our window has the focus), laid out like a hardware monitor's: the CPU, the PC's memory and
 //! the card with their loads and memory, the frame rate in pink, draws, frame generation, the render and
@@ -69,9 +70,11 @@ const WHITE: u8 = 5;
 const GREEN: u8 = 6;
 const GRID: u8 = 7;
 
+/// opti-vicity: off unless `JAXE_PANEL=1` (it was on unless `0`): our overlay (`crate::overlay`,
+/// F10) is shown instead; this one stays to compare, F3 then showing and hiding it.
 fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_PANEL").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("JAXE_PANEL").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Whether it is shown now.
@@ -83,6 +86,9 @@ pub(super) fn shown() -> &'static AtomicBool {
 /// F3 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
     static DOWN: AtomicBool = AtomicBool::new(false);
+    if !asked() {
+        return false;
+    }
     // SAFETY: a plain query.
     let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
     if DOWN.swap(down, Ordering::Relaxed) || !down {

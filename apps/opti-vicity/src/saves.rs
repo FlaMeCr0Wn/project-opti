@@ -4,7 +4,7 @@
 //! write over them, and the launcher knows exactly where they are.
 //!
 //! The engine keeps them at `<data>\<title id>\saves\<user>\<configuration>\`,
-//! one folder per container (see victory-hle's xgamesave). The first time,
+//! one folder per container (see jaxe-hle's xgamesave). The first time,
 //! the saves (and the title's storage, its settings) in the shared folder
 //! are copied here; that folder is only read, never changed.
 //!
@@ -19,18 +19,20 @@ use std::process::Command;
 
 use crate::settings;
 
-/// The engine's only user (victory-hle's `xuser::XUID`, as a folder name).
+/// The engine's only user (jaxe-hle's `xuser::XUID`, as a folder name).
 const USER: &str = "0009000000000001";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Where the engine keeps its data when the launcher starts it (a
-/// `VICTORY_DATA_DIR` set by the person wins).
+/// `JAXE_DATA_DIR`, or the previous engine's `VICTORY_DATA_DIR`, set by the person wins).
 pub fn data_dir() -> PathBuf {
     chosen_data_dir().unwrap_or_else(|| settings::local_dir().join("data"))
 }
 
 fn chosen_data_dir() -> Option<PathBuf> {
-    std::env::var_os("VICTORY_DATA_DIR")
+    std::env::var_os("JAXE_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("VICTORY_DATA_DIR"))
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
@@ -147,6 +149,8 @@ impl Saves {
     /// (emptied first), for the first-load session (`crate::work`), which
     /// loads the world from it: whatever that session writes (an autosave,
     /// settings) lands in the copy, and the saves here are only read.
+    // (No first-load session with jaxe's engine yet: kept for when it comes back.)
+    #[allow(dead_code)]
     pub fn copy_into(&self, to: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(to);
         let here = self.data.join(&self.title);

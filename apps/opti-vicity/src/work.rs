@@ -1,7 +1,6 @@
 //! The launcher's work off the window's thread: shaders and pipelines made
-//! ahead (with progress from the engine's `progress <n> of <total>` lines,
-//! `VICTORY_PROGRESS=1`), then the game itself. Everything it learns goes to
-//! the window as [`Event`]s.
+//! ahead (with progress from the counts jaxe's `shaders` and `warm` print),
+//! then the game itself. Everything it learns goes to the window as [`Event`]s.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -74,28 +73,14 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         if first {
             crate::preload::seed_book(&plan.cache);
         }
-        // The first run for this engine (a new engine, or the first-run mark
-        // deleted with the cache by a clean test; the book is not looked at):
-        // the world is loaded once behind a black screen first ([`prime`]), so
-        // that the list of what it draws with is written again and the book
-        // has whatever it lacked, and the game starts already prepared.
-        // The player chose to play unprepared (`skip_prepare`): no black-screen
-        // load and no pipelines made ahead; the shaders are still translated, and
-        // nothing is marked done, so turning it off prepares as before.
+        // No black-screen first load with jaxe's engine (it has none): the
+        // pipelines are made from the book before the game, with the bar, and
+        // the game waits for any still missing (user, 2026-12-02: try without
+        // it first, and bring it back only if the map still stalls).
+        // The player chose to play unprepared (`skip_prepare`): no pipelines
+        // made ahead; the shaders are still translated, and nothing is marked
+        // done, so turning it off prepares as before.
         let skip = plan.cfg.skip_prepare && plan.run && !plan.force_prepare;
-        if first && plan.run && !skip {
-            let ended = prime(&plan, &post);
-            if STOPPED.load(Ordering::Relaxed) {
-                post(Event::Failed(STOPPED_TEXT.into()));
-                return;
-            }
-            // The player closed it before the end: nothing more this time (the
-            // first run stays to do, so the next Play loads the world again).
-            if let Primed::Closed(code) = ended {
-                post(Event::Exited(code, None));
-                return;
-            }
-        }
         // A session wrote pipelines never compiled (new areas, missions):
         // only those are compiled before the game starts (`warm` keeps what
         // it made, `warm-done.txt`), so they do not stall it either.
@@ -121,8 +106,10 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     });
 }
 
-/// The engine with the game's environment: inherited `VICTORY_*` variables
-/// are dropped (except where saves go, `VICTORY_DATA_DIR`), the launcher's set put in.
+/// The engine with the game's environment: inherited `JAXE_*` variables (and
+/// the previous engine's `VICTORY_*`, which jaxe reads as `JAXE_*`) are
+/// dropped, the launcher's set put in (where saves go among them,
+/// `saves::data_dir`, which takes a data folder the person set).
 fn engine(plan: &Plan) -> Command {
     engine_command(&plan.engine, &plan.game, &plan.cfg, &plan.cache)
 }
@@ -131,7 +118,7 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
     let mut cmd = Command::new(engine);
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
-        if name.starts_with("VICTORY_") && name != "VICTORY_DATA_DIR" {
+        if name.starts_with("JAXE_") || name.starts_with("VICTORY_") {
             cmd.env_remove(&key);
         }
     }
@@ -148,7 +135,7 @@ const RAM_PER_JOB: u64 = 3 << 29;
 /// How many processes a full Prepare compiles in: half the logical cores, as far as the free RAM goes,
 /// and two at least. Every core but two (eb09b0c, CPU at ~90%) froze some
 /// PCs: idle priority does not hold back the driver's compiler threads, the
-/// memory or the disk. `VICTORY_WARM_JOBS` in `test-env.txt` sets it for a test.
+/// memory or the disk. (jaxe's own default is two thirds of the cores.)
 fn prepare_jobs(threads: usize, free_ram: u64) -> usize {
     let by_ram = usize::try_from(free_ram / RAM_PER_JOB).unwrap_or(usize::MAX);
     (threads / 2).min(by_ram).max(2)
@@ -183,19 +170,14 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
     let book = plan.cache.join("pipelines");
     let recorded_none = !(book.join("known-pipelines.bin").is_file() && book.join("known-shaders.bin").is_file());
     if !recorded_none && !skip {
-        // Play: only the pipelines earlier runs drew with (a minute or two).
-        // The Prepare button: every pipeline the game was seen creating, as
-        // Neptune's "Warm shaders" does (~84k, 20-60 min once, into the
-        // driver's cache; `warm-done.txt` lets a stopped one go on). Those
-        // never drawn yet are what made the 0.5-2 s waits on first visits.
-        // The first run always (`crate::preload`).
+        // Every pipeline the game was seen creating, as jaxe's play script
+        // does by default (~84k, long once, into the driver's cache; those
+        // earlier runs drew with go into the pipeline library too). Made
+        // before are not made again (`warm-done.txt`, by the translation), so
+        // after the first time it takes seconds, and a stopped one goes on.
         let full = first || grown || plan.force_prepare && !plan.run;
         let jobs = prepare_jobs(threads, crate::ram::sample().avail).to_string();
-        let args: Vec<&std::ffi::OsStr> = if full {
-            vec!["--jobs".as_ref(), jobs.as_ref()]
-        } else {
-            vec!["--used".as_ref()]
-        };
+        let args: Vec<&std::ffi::OsStr> = vec!["--jobs".as_ref(), jobs.as_ref()];
         post(Event::Phase(
             if first {
                 t(
@@ -255,7 +237,7 @@ fn step(
     post: &impl Fn(Event),
 ) -> Result<bool, String> {
     let mut cmd = engine(plan);
-    cmd.arg(command).args(args).env("VICTORY_PROGRESS", "1");
+    cmd.arg(command).args(args);
     cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     cmd.stdout(Stdio::piped());
     cmd.stderr(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
@@ -270,10 +252,17 @@ fn step(
     post(Event::Progress { done: 0, total: 0 });
     if let Some(out) = child.stdout.take() {
         let mut log = log.try_clone().ok();
+        // `warm` says how many it has to make first, then counts them.
+        let mut total = 0;
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if let Some((done, total)) = progress(&line) {
+            // The counts go to the log once a thousand (`warm` says one every 50).
+            let mut keep = true;
+            if let Some((done, of)) = progress(&line) {
+                total = of.unwrap_or(total);
                 post(Event::Progress { done, total });
-            } else if let Some(log) = log.as_mut() {
+                keep = done % 1000 == 0 || of.is_none() || done == 0;
+            }
+            if keep && let Some(log) = log.as_mut() {
                 let _ = writeln!(log, "{line}");
             }
         }
@@ -321,7 +310,7 @@ pub fn stop() {
 /// How many of the pipelines the game was seen creating are still to make
 /// for this engine and these settings, and how many there are: (left, known).
 /// None before a first session (nothing written down) or when the engine
-/// cannot say.
+/// cannot say (`warm --count`, which jaxe's `warm` got from us).
 pub fn shaders_left(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Option<(u64, u64)> {
     if !cache.join(r"pipelines\known-pipelines.bin").is_file() {
         return None;
@@ -338,84 +327,23 @@ pub fn shaders_left(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> O
     Some((left.trim().parse().ok()?, known.trim().parse().ok()?))
 }
 
-/// "progress 123 of 456".
-fn progress(line: &str) -> Option<(u64, u64)> {
-    let rest = line.strip_prefix("progress ")?;
-    let (done, total) = rest.split_once(" of ")?;
-    Some((done.trim().parse().ok()?, total.trim().parse().ok()?))
-}
-
-/// The engine's exit code at the end of the first-load session
-/// (`victory_gpu::prime`): the world loaded and the session went quiet.
-const PRIME_DONE: i32 = 83;
-
-/// How the first-load session ended.
-enum Primed {
-    /// By itself (or it could not start): the first run goes on.
-    Done,
-    /// The player closed the game first: the first run stops here.
-    Closed(Option<i32>),
-}
-
-/// The first-load session, before the first run's preparation: the game is
-/// started once with `VICTORY_PRIME=1`. The player passes the start screens
-/// and loads the save (a banner says so); once the world is there the engine
-/// takes over: a black screen with the progress over it, no sound, no
-/// keyboard, mouse or controller, and it ends itself once nothing new has
-/// come for a while. Its saves are a copy ([`crate::saves::Saves::copy_into`]),
-/// so an autosave never reaches the real ones; its pipelines and the book
-/// of what it drew stay in the cache for the preparation after it. (Draws wait for
-/// pipelines as in play: the player sees the start screens.) The first
-/// run goes on if it ended by itself or could not start; if the player closed
-/// the game first, it stops there and the next Play loads the world again.
-fn prime(plan: &Plan, post: &impl Fn(Event)) -> Primed {
-    post(Event::Phase(
-        t(
-            "Carregando o mundo uma vez para preparar o jogo · entre no jogo",
-            "Loading the world once to prepare the game · enter the game",
-        )
-        .into(),
-    ));
-    post(Event::Progress { done: 0, total: 0 });
-    let saves = crate::saves::Saves::for_game(&plan.game);
-    let data = settings::local_dir().join("prime-data");
-    if let Err(why) = saves.adopt().and_then(|_| saves.copy_into(&data)) {
-        post(Event::Phase(format!("{} {why}", t("Primeira carregada pulada:", "First load skipped:"))));
-        return Primed::Done;
+/// jaxe's progress lines, as (done, total if the line says it):
+/// `warm`'s start ("… 2047 to make, 8 processes"), its count ("1000 of 2047,
+/// 63 s", and "… of 2047 into the pipeline library, 5 s"), and `shaders`'
+/// ("5000 shaders in the cache, 40 s": no total).
+fn progress(line: &str) -> Option<(u64, Option<u64>)> {
+    let line = line.trim();
+    if let Some((done, _)) = line.split_once(" shaders in the cache") {
+        return Some((done.trim().parse().ok()?, None));
     }
-    let log_path = settings::logs_dir().join("prime.log");
-    let mut cmd = engine(plan);
-    cmd.env("VICTORY_PRIME", "1")
-        .env("VICTORY_DATA_DIR", &data)
-        .arg("run")
-        .arg(plan.game.join(settings::TITLE_EXE))
-        .arg("--execute")
-        .args(["--console", if plan.cfg.series_x { "series-x" } else { "series-s" }]);
-    match std::fs::File::create(&log_path) {
-        Ok(log) => {
-            cmd.stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
-            cmd.stderr(Stdio::from(log));
-        }
-        Err(_) => {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
+    if let Some((_, rest)) = line.split_once("; ")
+        && let Some((todo, _)) = rest.split_once(" to make")
+    {
+        return Some((0, Some(todo.trim().parse().ok()?)));
     }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            post(Event::Phase(format!("{} {e}", t("Primeira carregada pulada:", "First load skipped:"))));
-            return Primed::Done;
-        }
-    };
-    // Stop ends it as it ends a preparing step.
-    STEP_PID.store(child.id(), Ordering::Relaxed);
-    let code = child.wait().ok().and_then(|s| s.code());
-    STEP_PID.store(0, Ordering::Relaxed);
-    let _ = std::fs::remove_dir_all(&data);
-    if STOPPED.load(Ordering::Relaxed) || code == Some(PRIME_DONE) {
-        return Primed::Done;
-    }
-    Primed::Closed(code)
+    let (done, rest) = line.split_once(" of ")?;
+    let total = rest.split([',', ' ']).next()?;
+    Some((done.trim().parse().ok()?, Some(total.parse().ok()?)))
 }
 
 fn run(plan: &Plan, post: &impl Fn(Event)) {
@@ -451,7 +379,7 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
     // (`crate::preload::learn`), while there is no plan yet.
     let trace = crate::preload::wants_trace(&plan.game).then(crate::preload::trace_file);
     if let Some(trace) = &trace {
-        cmd.env("VICTORY_DSTORAGE_LOG", trace);
+        cmd.env("JAXE_DSTORAGE_LOG", trace);
     }
     cmd.arg("run")
         .arg(plan.game.join(settings::TITLE_EXE))
@@ -553,9 +481,17 @@ mod tests {
 
     #[test]
     fn progress_lines_parse() {
-        assert_eq!(super::progress("progress 100 of 25889"), Some((100, 25889)));
-        assert_eq!(super::progress("1000 of 2047, 63 s"), None);
-        assert_eq!(super::progress("progress x of 3"), None);
+        use super::progress;
+        assert_eq!(progress("1000 of 2047, 63 s"), Some((1000, Some(2047))));
+        assert_eq!(progress("2000 of 2338 into the pipeline library, 9 s"), Some((2000, Some(2338))));
+        assert_eq!(
+            progress("84000 pipelines known, 0 made before (3754f297328792b8-opti-vicity), 0 bad; 83950 to make, 8 processes"),
+            Some((0, Some(83950)))
+        );
+        assert_eq!(progress("5000 shaders in the cache, 40 s"), Some((5000, None)));
+        assert_eq!(progress("31000 shaders in the cache, 12 do not translate, 300 s"), Some((31000, None)));
+        assert_eq!(progress("pipeline 12 abcd: the process ended"), None);
+        assert_eq!(progress("x of 3"), None);
     }
 }
 

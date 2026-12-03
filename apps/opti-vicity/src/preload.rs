@@ -17,7 +17,7 @@
 //!    game build; the compiled pipelines are not shipped (they belong to a
 //!    driver), only the list of what to compile.
 //! 3. **The game's files in RAM.** Each session writes the engine's
-//!    streaming log (`VICTORY_DSTORAGE_LOG`); after it, everything the game
+//!    streaming log (`JAXE_DSTORAGE_LOG`); after it, everything the game
 //!    read (the loading, then the world streaming in while walking and
 //!    driving) is merged into the plan of the earlier sessions, in the order
 //!    it was needed ([`learn`]). Before each start the plan is read once in

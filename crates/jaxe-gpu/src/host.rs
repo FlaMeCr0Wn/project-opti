@@ -13418,6 +13418,8 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.stalls.presented(std::time::Instant::now());
+        // opti-vicity: the overlay's frame-time graph.
+        crate::overlay::presented();
         self.frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -13433,6 +13435,8 @@ impl Meter {
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         METER_FPS_TENTHS.store((fps * 10.0).round() as u32, Ordering::Relaxed);
         let draws = (drawn - self.drawn) as f64 / frames;
+        // opti-vicity: the overlay's figures of this second.
+        crate::overlay::set_frame(fps, ms, draws);
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // The five-second lines come with this one.
         let five = self.logged.elapsed() >= std::time::Duration::from_secs(5);
@@ -13777,14 +13781,10 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        // LOCAL (11/26): with frame generation, the frames shown too.
-        let shown = crate::fg::shown_per_frame();
-        let text = if shown > 1 {
-            format!(" | jaxe {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(shown))
-        } else {
-            format!(" | jaxe {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame")
-        };
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        // opti-vicity: our name and the frame figures (with frame generation, the frames shown
+        // too), as our previous engine's caption; `JAXE_CAPTION_GAME=1`: the title's name first.
+        let text = crate::shell::caption(caption, fps, ms, draws, crate::fg::shown_per_frame());
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -14386,6 +14386,9 @@ impl Host {
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
+            // opti-vicity: the window's icons and dark title bar, and our overlay over it.
+            crate::shell::dress(hwnd);
+            crate::overlay::start(hwnd, self.adapter.clone());
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,
@@ -14955,7 +14958,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("jaxe"),
+            w!("opti vicity"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

@@ -706,16 +706,14 @@ fn provide() {
         if dlss_asked() {
             knobs::SHARPNESS.provide(sharpness, set_sharpness);
         }
+        // opti-vicity: the panel switch is our overlay's (`crate::overlay`), jaxe's panel being off.
+        knobs::PANEL.provide(crate::overlay::visible, |on| {
+            crate::overlay::set_visible(on);
+            Ok(())
+        });
         #[cfg(feature = "diagnostics")]
         {
             use std::sync::atomic::Ordering::Relaxed;
-            knobs::PANEL.provide(
-                || super::panel::shown().load(Relaxed),
-                |on| {
-                    super::panel::shown().store(on, Relaxed);
-                    Ok(())
-                },
-            );
             if crate::capture::folder().is_some() {
                 knobs::RECORD.provide(recording, set_recording);
             }

@@ -112,7 +112,7 @@ struct State {
     busy: Busy,
     phase: String,
     run_after: bool,
-    /// (left, known) from `victory warm --count`.
+    /// (left, known) from `warm --count`.
     shaders: Option<(u64, u64)>,
     counting: bool,
     /// The NVIDIA driver's shader cache folder, and its size once measured.
@@ -954,8 +954,12 @@ fn on_page(text: &str) {
         // The licence travels inside the exe (no LICENSE file ships beside it).
         "license" => send(&format!(r#"{{"t":"license","text":{}}}"#, esc(include_str!("../../../LICENSE")))),
         "videoready" => send(&format!(r#"{{"t":"video","src":"https://{ASSET_HOST}/{VIDEO_NAME}"}}"#)),
-        "play" if idle => go(true, false),
-        "prepare" if idle => go(false, true),
+        "play" if idle => go(true, false, false),
+        // The dialog's "play without compiling": this start only, the pipelines not made ahead.
+        "playnow" if idle => go(true, false, true),
+        // The dialog's "compile everything": every pipeline left made, then the game.
+        "prepplay" if idle => go(true, true, false),
+        "prepare" if idle => go(false, true, false),
         "stop" => {
             if state(|st| st.busy == Busy::Preparing) {
                 send_status(t("Parando…", "Stopping…"), "muted");
@@ -1090,14 +1094,18 @@ fn on_page(text: &str) {
 }
 
 /// Play (`run`) or Prepare (`force` without `run`).
-fn go(run: bool, force: bool) {
+/// Starts the work: `run` the game after, `force` prepare even if done, `skip` the
+/// pipelines this once (the shaders are still translated).
+fn go(run: bool, force: bool, skip: bool) {
     let plan = state(|st| {
         let engine = st.engine.clone()?;
         let game = st.cfg.game.as_deref().and_then(settings::game_folder)?;
         st.busy = Busy::Preparing;
         st.phase.clear();
         st.run_after = run;
-        Some(Plan { engine, game, cfg: st.cfg.clone(), cache: settings::cache_dir(), force_prepare: force, run })
+        let mut cfg = st.cfg.clone();
+        cfg.skip_prepare |= skip;
+        Some(Plan { engine, game, cfg, cache: settings::cache_dir(), force_prepare: force, run })
     });
     let Some(plan) = plan else { return };
     send_state();
@@ -1160,7 +1168,7 @@ fn on_event(event: Event) {
                 }
             });
             send_status(t("Reiniciando com as novas opções…", "Restarting with the new options…"), "muted");
-            go(true, false);
+            go(true, false, false);
         }
         Event::Exited(code, session) => {
             state(|st| st.busy = Busy::Idle);

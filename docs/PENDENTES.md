@@ -11,6 +11,55 @@ Regra de sempre: mude uma coisa por vez e meça no mesmo trajeto antes de dizer 
 
 ---
 
+## 0. Nova base: o motor do jaxe (decidido em 02/12)
+
+O jaxe (toto, eikkapine; `repos\jaxe-main`, a release em `repos\jaxe-nvidia-v2026.12.03`) roda a
+18-21 fps numa cena de 6.400-8.000 draws (mediana 45-54 ms; Series S, DLSS Quality, construtor de
+estruturas de raios desligado) contra ~13 fps nossos na cidade. O motor dele vira a base, e o nosso
+entra um item por vez, medido, sem perder a velocidade dele, como fizemos no começo com o fork do Yaekai.
+O código `jaxe-main` é o da release mais pequenas correções de script; compila com `scripts\build-nvidia.ps1`.
+
+O jaxe já tem, do que é nosso: mouse e teclado, painel de números, F1, DLSS e geração de quadros (DLSS e
+FSR 3), água certa, registros indiretos (x, 1, 1), places dos samplers fixos, correções de shader de 30/11,
+BC7, picked writes, XMemFreeDefault, CBV nula, 59 a 60 fps, motion blur fora, espera de pipeline limitada.
+
+Ordem para portar:
+1. **Travadas no mapa: o pacote de pipelines.** Por padrão ele compila todos os ~84 mil, mas no cache
+   do driver, que descarta parte; só os já desenhados vão para a biblioteca dele. As notas dele contam
+   1.100-2.300 compilações no jogo depois de um pré-compilar. O nosso pacote guarda os blobs e passa
+   como `CachedPSO`. Isso toca `pipeline/pack.rs` (novo), `library.rs::pipeline`, `pipeline/host.rs`
+   (`CachedPSO`), `known.rs::merge_pack` e `apps/jaxe/src/warm.rs`. Depois, a sessão de primeira carga (prime).
+2. **O que o usuário vê:**
+   - o upscaler FSR 3.1 da AMD no PC, como terceiro caminho em `list.rs upscale_now`;
+   - o caminho AMD (raios de sonda desligados, correção do getDimensions);
+   - o exe único com o nosso launcher, a nossa janela e os nossos nomes (ligado em 03/12: o motor do
+     jaxe roda de dentro do `opti-vicity.exe`);
+   - a DLSS na release: o `dlss` do jaxe liga a biblioteca da NVIDIA (`nvsdk_ngx_d.lib`), então só vale
+     em build próprio (`scripts\build-launcher.ps1 -DlssSdk ...`). O jaxe resolve compilando o motor no
+     PC de quem baixa. Para a release: a DLSS pelo Streamline (`sl.dlss`, carregado em tempo de
+     execução, como o nosso motor antigo fazia), ao lado da geração de quadros que o jaxe já faz por ele;
+   - as opções do launcher do jaxe: World detail (`JAXE_LOD_SCALE`), Window (janela, sem borda, tela
+     cheia), e as da versão AMD (Quality, Resolution, Frame rate, Performance mode, Ultrawide, FSR 4);
+   - a escala de render na Series S (só 2/3, 0,7 e 1 não travam) e a DLSS na Series X (mundo sem luz);
+   - o Prepare dele é bem mais lento que o nosso (medido em 02/12: ~7,7 pipelines/s nos ~3.700 já
+     desenhados, ~88 mil no total): cada processo leva ~1 s para abrir; 40 por processo virou 150.
+3. **Correções pequenas que ele não tem:**
+   - unspill `[false; 256]` (`jaxe-shader/src/ir.rs:345`);
+   - o nop da asserção do título;
+   - `try_reserve_exact` na biblioteca;
+   - med3/cube com zero com sinal e comparações i64 em duas palavras;
+   - pegar a queda do compilador do driver num worker de pipeline;
+   - texturas com menos níveis quando falta espaço na placa;
+   - buffers de envio ociosos liberados por idade;
+   - o caminho de build no `policy.rs`.
+4. **Memória:**
+   - lista de host preguiçosa e view da GPU preguiçosa;
+   - os itens das seções abaixo que valerem para a base nova.
+5. **Os interruptores do Skunk** (ele tem uns 13 de 50), um por vez, medidos.
+6. **AMD:** o `main` dele é só NVIDIA, e a versão AMD fica no ramo `amd`.
+
+---
+
 ## 1. Carregamento e travadas (o foco principal)
 
 | # | Item | O que se sabe | Próximo passo |
@@ -80,6 +129,30 @@ Regra de sempre: mude uma coisa por vez e meça no mesmo trajeto antes de dizer 
   - Ainda por portar: `NEUTRAL_ALL_KINDS`/`GONE_NEUTRAL`, `ALLOCATOR_TRIM`, o `!reserved` dos níveis sob demanda (SandBar); `BAKE_PICKS`, `DSTORAGE_WAKE=one` (ReVIctory); `TAKE_BLOCKS`, filtro de croma da luz ambiente, mimalloc (OP-lite).
   - Só teste, sem port: `VICTORY_PROBE_RAYS=1` (o verde-limão?), `DSTORAGE_OLDEST_FIRST=1`, `SUBMIT_FRAMES=2`/`SUBMIT_DEPTH=128`, `STAGING_REST_MS=250`, `LIST_POOL_IDLE_S=10`.
   - Seis opções que o launcher passa e o motor não lê mais: `BACK_OWN_VIEW`, `COPY_PLAIN`, `MIRROR_FAST`, `QUEUE2`, `INDIRECT_GATHER`, `GATHER_DISPATCH`.
+- **darner, foxhound, jaxe, miau, XCL (lidos em 02/12, só leitura):** darner = VIctory-NVIDIA (TrustNo1) sobre
+  foxhound; foxhound (readmet3xt-lab) = cool_fox + Skunk; jaxe (toto, eikkapine) com chaves `JAXE_*`; miau
+  (cortisun) = VIctory-NVIDIA sobre foxhound; XCL (xcl-dev) é outra camada.
+  - **Baratos (CPU):** contador de alocações só nos builds de diagnóstico (o nosso `copystat.rs:429` está sempre
+    ligado; darner: -4,8 ms/quadro na thread de envio); `WIDE_THREADS` 3/8 dos núcleos (foxhound: 41,6 → 38,9 ms
+    em streaming); hash de texturas com recuo 8 → 64 quadros sem escrita (miau `TEXTURE_HASH_MOST`, jaxe
+    `TEXTURE_HASH_BACKOFF`: 37,7 MB/quadro hasheados, 0,1 MB mudados); `PLANE_SAME` (foxhound: planos R8 só
+    quando mudam, 21% → 2% da thread); trava das views dividida e hasher Fx (darner: espera -52%);
+    `EXACT_NO_WAIT`, `QUEUE_BATCH`, `PRELUDE_POOL`, `HELPER_PRIORITY` (miau).
+  - **Médios:** `SECTION_MB=16` (jaxe: 111,6 → 94,4 ms, trava de mapeamento 43 → 9 ms; é o nosso 1.9);
+    `PORT_DESCRIPTORS` (jaxe: marca as vagas escritas em vez de varrer ~600k por quadro, -3,4 ms);
+    `INDEX_HEAP_SPANS` (jaxe: -4,8 ms); `COPYBACK_ELIDE` (jaxe: cópias grandes que só os shaders mudam não
+    voltam; 22-26 MB/quadro); `FAULT_UNLOCKED`, `RANGE_MEMO`, `ASK_JOIN_COST` (darner: pedir o write-watch
+    30,1 → 27,5 ms); `SLOT_EVICT`, `ALLOCATOR_TRIM`, `BUDGET_PACK` (miau, memória).
+  - **Grandes (memória unificada):** porta de constantes (`PORT_CONSTANTS`: o heap de 185 MB aberto no lugar,
+    miau 94 → 84 ms; o nosso `inplace.rs` já sonda, falta `port.rs` e o `arrange` do xmem); `HEAP_TWIN` +
+    `CBV_ALIGN` (darner: cópia só-escrita do heap num heap GPU_UPLOAD/ReBAR, páginas mudadas sobem antes de cada
+    envio; 14,1 → 16,3 fps na cidade, RTX 5070); `PAGE_BUFFERS=3` / `WINDOWS_TILED` (janelas como recursos
+    reservados, só tiles usados ganham memória; darner: commit 33,3 → 29,5 GB); `CARD_CPU_FILE`; o heap CUSTOM
+    L0 do XCL (`XCL_UMA_DRIVER`; commit 28,7 → 16-17 GB; ler `docs/unified-memory-audit.md` do darner).
+  - **Divisão do envio:** `SUBMIT_SPLIT=2` (darner tem o código completo; desligado lá por pisca-pisca de árvores).
+  - **Objetos distantes pretos:** `VIEW_REPOINT` (foxhound), o retry de `waits_for_room` (jaxe),
+    `RAW_VIEW_CLAMP` (miau), `SMALL_WHEN_FULL` (darner).
+  - **Diagnóstico:** `VICTORY_AMOSTRAS` (miau: amostrador de CPU sem admin) para dividir os 25 ms de preparo.
 
 ## 6. Código e manutenção
 
@@ -116,6 +189,12 @@ Regra de sempre: mude uma coisa por vez e meça no mesmo trajeto antes de dizer 
   desligadas de uma vez (geometria, tradutor, texturas), depois metade por metade. Primeiro
   suspeito: `MESH_ONE_DIM` (f3c09c7/3f3275f, o terreno). Se nada mudar: bisect com builds
   intermediárias, só dos commits de motor e tradutor (~25, ~5 builds).
+- **Pista forte (jaxe, 02/12):** lá os lugares dos samplers fixos (`pipeline/places.rs::start`) só ligam em NVIDIA:
+  um pipeline da biblioteca amostra pelo que estiver nos lugares guardados, e outra tabela dá outro filtro, outro
+  endereçamento ou outro nível (um sampler de comparação errado no chão em sombra = preto). Os nossos ligam em
+  qualquer placa e entraram depois da d793db2 (8f0de32, 93bcf31, 6b3b421). Teste rápido para o amigo:
+  `VICTORY_LIBRARY_STATIC_SAMPLERS=0` sozinho. Outros do XCL para RDNA4: ordem das threads em grupos 2D/3D,
+  testes de NaN explícitos, `resinfo` além do último nível, `GPU_AWAKE` ligado na AMD.
 
 ## 9. Launcher
 
