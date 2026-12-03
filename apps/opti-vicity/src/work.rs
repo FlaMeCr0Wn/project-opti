@@ -85,7 +85,7 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         // only those are compiled before the game starts (`warm` keeps what
         // it made, `warm-done.txt`), so they do not stall it either.
         let grown = !first && !crate::preload::book_prepared(&plan.cache);
-        if first || grown || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
+        if first || grown || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache, &plan.cfg) {
             match prepare(&plan, first, grown, skip, &post) {
                 Ok(none) => recorded_none = none,
                 Err(why) => {
@@ -216,7 +216,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
     if ok && !recorded_none && !skip {
         let _ = std::fs::write(
             settings::stamp_file(&plan.cache),
-            settings::engine_stamp(&plan.engine),
+            settings::prepared_stamp(&plan.engine, &plan.cfg),
         );
         // A full preparation of a real book: the first run is done. (With
         // no book yet, the next start does it, after the first session wrote one.)

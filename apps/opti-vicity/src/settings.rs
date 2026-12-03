@@ -59,6 +59,22 @@ pub struct Config {
     /// creating, and the black-screen first load): each is compiled in play
     /// the first time it is drawn with. The shaders are still translated.
     pub skip_prepare: bool,
+    /// How far away the world keeps full detail (`JAXE_LOD_SCALE`): "performance" (0.5,
+    /// jaxe's recommended), "balanced" (0.75) or "high" (1, the console's).
+    pub world_detail: String,
+    /// The picture on Series S: "720" (the game's own 720p, 2/3), "0.7" (756p) or "native"
+    /// (1080p; with DLSS, DLAA). No other scale: the Series S profile crashes on loading.
+    pub picture: String,
+    /// The game's ray tracing: "off" (rays missing, as jaxe plays), "software" (on the shader
+    /// cores) or "hardware" (the card's ray-tracing cores, a trial). Frame generation is left
+    /// off with it (the two together do not work yet).
+    pub ray_tracing: String,
+    /// NVIDIA Reflex with DLSS frame generation (`JAXE_FG_REFLEX=0` when off).
+    pub reflex: bool,
+    /// The game's own motion blur (off: its first pass is skipped, as jaxe plays).
+    pub motion_blur: bool,
+    /// A window with a border instead of borderless over the whole screen (Alt+Enter switches).
+    pub windowed: bool,
 }
 
 impl Default for Config {
@@ -76,6 +92,12 @@ impl Default for Config {
             framegen: "0".into(),
             lazy_gpu_view: true,
             skip_prepare: false,
+            world_detail: "performance".into(),
+            picture: "720".into(),
+            ray_tracing: "off".into(),
+            reflex: true,
+            motion_blur: false,
+            windowed: false,
         }
     }
 }
@@ -105,6 +127,9 @@ impl Config {
                 "framegen" if !value.is_empty() => cfg.framegen = value.to_ascii_lowercase(),
                 "lazy_gpu_view" => cfg.lazy_gpu_view = on,
                 "skip_prepare" => cfg.skip_prepare = on,
+                "world_detail" | "picture" | "ray_tracing" | "reflex" | "motion_blur" | "windowed" => {
+                    cfg.choose(key, value);
+                }
                 _ => {}
             }
         }
@@ -151,6 +176,23 @@ impl Config {
         }
     }
 
+    /// Sets one of the options from jaxe's launcher of 2026-12-03 (the settings card, the
+    /// file); a value it does not know leaves the option as it is. Whether it was one.
+    pub fn choose(&mut self, key: &str, value: &str) -> bool {
+        let value = value.trim().to_ascii_lowercase();
+        let on = value == "1";
+        match key {
+            "world_detail" if matches!(value.as_str(), "performance" | "balanced" | "high") => self.world_detail = value,
+            "picture" if matches!(value.as_str(), "720" | "0.7" | "native") => self.picture = value,
+            "ray_tracing" if matches!(value.as_str(), "off" | "software" | "hardware") => self.ray_tracing = value,
+            "reflex" => self.reflex = on,
+            "motion_blur" => self.motion_blur = on,
+            "windowed" => self.windowed = on,
+            _ => return false,
+        }
+        true
+    }
+
     pub fn save(&self) {
         let game = self
             .game
@@ -170,6 +212,14 @@ impl Config {
             self.framegen,
             u8::from(self.lazy_gpu_view),
             u8::from(self.skip_prepare)
+        ) + &format!(
+            "world_detail={}\npicture={}\nray_tracing={}\nreflex={}\nmotion_blur={}\nwindowed={}\n",
+            self.world_detail,
+            self.picture,
+            self.ray_tracing,
+            u8::from(self.reflex),
+            u8::from(self.motion_blur),
+            u8::from(self.windowed)
         );
         let _ = std::fs::create_dir_all(local_dir());
         let _ = std::fs::write(config_file(), text);
@@ -288,8 +338,17 @@ pub fn remember_left_out(cache: &Path, hashes: &[String]) -> Vec<String> {
     new
 }
 
-pub fn prepared(engine: &Path, cache: &Path) -> bool {
-    std::fs::read_to_string(stamp_file(cache)).is_ok_and(|s| s.trim() == engine_stamp(engine))
+/// What a Prepare was made for: the engine ([`engine_stamp`]) and the ray tracing picked,
+/// whose shaders translate otherwise (a new choice has the next Play prepare again).
+pub fn prepared_stamp(engine: &Path, cfg: &Config) -> String {
+    match cfg.ray_tracing.as_str() {
+        "off" => engine_stamp(engine),
+        rt => format!("{}:rt-{rt}", engine_stamp(engine)),
+    }
+}
+
+pub fn prepared(engine: &Path, cache: &Path, cfg: &Config) -> bool {
+    std::fs::read_to_string(stamp_file(cache)).is_ok_and(|s| s.trim() == prepared_stamp(engine, cfg))
 }
 
 /// Where the F1 menu saves what is changed in it (`JAXE_MENU_FILE`): applied
@@ -312,7 +371,8 @@ const PAIRED_FOR: &[&str] = &[
 ];
 
 /// The settings jaxe's `scripts\play-nvidia.ps1` starts the game with (its
-/// `-DryRun` of 2026-12-02, Series S, no DLSS, ray tracing off), as they are:
+/// `-DryRun` of 2026-12-02, Series S, no DLSS, ray tracing off; the shader wait
+/// and the game's rate from its launcher of 2026-12-03), as they are:
 /// that speed is the base each port of ours is measured against. Why each one
 /// is set is told in that script.
 const PLAY: &[(&str, &str)] = &[
@@ -350,7 +410,10 @@ const PLAY: &[(&str, &str)] = &[
     ("JAXE_MENU", "0"),
     ("JAXE_NAN_SCRUB", "1"),
     ("JAXE_PIPELINE_BOOK", "1"),
-    ("JAXE_PIPELINE_WAIT_MS", "10000"),
+    // jaxe's release of 2026-12-03: 1000 (was 10000). Some compute pipelines take 8-13 s to compile
+    // on NVIDIA, and the world froze that long; at 1 s the freeze is about a second and the draw
+    // shows once its shader is done.
+    ("JAXE_PIPELINE_WAIT_MS", "1000"),
     ("JAXE_PLACED_TITLE", "1"),
     ("JAXE_PORT_DESCRIPTORS", "1"),
     ("JAXE_PORT_GUARD", "1"),
@@ -375,6 +438,10 @@ const PLAY: &[(&str, &str)] = &[
     ("JAXE_TITLE_PRIORITIES", "0"),
     ("JAXE_UPLOAD_AHEAD", "1"),
     ("JAXE_VIPATCH_NO_60", "1"),
+    // jaxe's release of 2026-12-03: the game itself at 40 frames a second, and the frame cap at 40
+    // (the F1 menu changes the cap; its saved value goes over this one).
+    ("JAXE_TITLE_FPS", "40"),
+    ("JAXE_FPS_CAP", "40"),
     ("JAXE_WC_NO_BACK", "1"),
     ("JAXE_WIDE_BACK", "1"),
 ];
@@ -416,10 +483,26 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     // Series X through the title's own upscaler (DLSS there leaves the world unlit, jaxe's
     // script says). Series S takes no other render scale (all but 2/3, 0.7 and 1 crash on
     // loading): DLSS quality is the title's own 720p. Series X does take one.
-    if !cfg.series_x && resolved(cfg).0 == "dlss" {
+    let dlss = !cfg.series_x && resolved(cfg).0 == "dlss";
+    if dlss {
         put(&mut set, "JAXE_UPSCALE", Some("dlss".into()));
         put(&mut set, "JAXE_DLSS_DIR", streamline_dir().map(|d| d.display().to_string()));
-    } else if cfg.series_x {
+    }
+    // The Series S picture (jaxe's launcher of 2026-12-03): the game's 720p, 756p, or the
+    // whole 1080p (DLAA with DLSS, its quality 5).
+    if !cfg.series_x {
+        match cfg.picture.as_str() {
+            "0.7" => put(&mut set, "JAXE_RENDER_SCALE", Some("0.7".into())),
+            "native" => {
+                put(&mut set, "JAXE_RENDER_SCALE", Some("1".into()));
+                if dlss {
+                    put(&mut set, "JAXE_DLSS_QUALITY", Some("5".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if cfg.series_x {
         let scale = match cfg.render_scale.as_str() {
             "balanced" => Some("0.6"),
             "performance" => Some("0.5"),
@@ -430,10 +513,52 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
             put(&mut set, "JAXE_RENDER_SCALE", Some(scale.into()));
             put(&mut set, "JAXE_OWN_UPSCALER", Some("1".into()));
         }
-    } else {
+    } else if !dlss {
         put(&mut set, "JAXE_UPSCALE", Some("stretch".into()));
     }
     set.extend(frame_generation(cfg));
+    // jaxe's launcher of 2026-12-03, as its play script applies them.
+    let lod = match cfg.world_detail.as_str() {
+        "high" => "1.0",
+        "balanced" => "0.75",
+        _ => "0.5",
+    };
+    put(&mut set, "JAXE_LOD_SCALE", Some(lod.into()));
+    match cfg.ray_tracing.as_str() {
+        // The title's structures as DXR ones and its traversal loops as ray queries (a trial):
+        // its rays light the picture, no stand-in beside them.
+        "hardware" => {
+            put(&mut set, "JAXE_HW_RT", Some("1".into()));
+            put(&mut set, "JAXE_RT_RESOLVE", Some("1".into()));
+            put(&mut set, "JAXE_ACTIVATE_RAYS", Some("1".into()));
+        }
+        // The title's own rays on the shader cores.
+        "software" => {
+            put(&mut set, "JAXE_BVH_BUILDER", Some("1".into()));
+            put(&mut set, "JAXE_RT_RESOLVE", None);
+            put(&mut set, "JAXE_ACTIVATE_RAYS", None);
+        }
+        _ => {}
+    }
+    if cfg.ray_tracing != "off" {
+        put(&mut set, "JAXE_BVH_MISS", None);
+        put(&mut set, "JAXE_AMBIENT", Some("0".into()));
+        put(&mut set, "JAXE_AMBIENT_MOST", None);
+        // DLSS's and AMD's frame generation do not work with real ray tracing yet (0.1 fps).
+        for key in ["JAXE_FRAME_GEN", "JAXE_FSR_FRAMEGEN", "JAXE_FG_LIMIT_FPS"] {
+            put(&mut set, key, None);
+        }
+    }
+    if cfg.motion_blur {
+        // (The play set skips only the motion blur's first pass.)
+        put(&mut set, "JAXE_SKIP_PIPELINES", None);
+    }
+    if !cfg.reflex {
+        put(&mut set, "JAXE_FG_REFLEX", Some("0".into()));
+    }
+    if cfg.windowed {
+        put(&mut set, "JAXE_FULLSCREEN", None);
+    }
     // Our overlay (F10) in the engine, in place of jaxe's panel.
     if !cfg.overlay {
         put(&mut set, "JAXE_OVERLAY", Some("0".into()));
@@ -651,6 +776,20 @@ mod tests {
         assert!(!pickable("upscaler", "fsr", false, true));
         // Other settings are never held back.
         assert!(pickable("render_scale", "performance", false, false));
+    }
+
+    #[test]
+    fn the_new_options_take_only_their_values() {
+        let mut cfg = super::Config::default();
+        assert!(cfg.choose("ray_tracing", "Hardware"));
+        assert_eq!(cfg.ray_tracing, "hardware");
+        assert!(!cfg.choose("ray_tracing", "path"));
+        assert_eq!(cfg.ray_tracing, "hardware");
+        assert!(!cfg.choose("picture", "0.6"));
+        assert!(cfg.choose("picture", "0.7"));
+        assert!(cfg.choose("reflex", "0"));
+        assert!(!cfg.reflex);
+        assert!(!cfg.choose("series_x", "1"));
     }
 
     #[test]

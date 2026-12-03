@@ -40,6 +40,10 @@ Ordem para portar:
      execução, como o nosso motor antigo fazia), ao lado da geração de quadros que o jaxe já faz por ele;
    - as opções do launcher do jaxe: World detail (`JAXE_LOD_SCALE`), Window (janela, sem borda, tela
      cheia), e as da versão AMD (Quality, Resolution, Frame rate, Performance mode, Ultrawide, FSR 4);
+   - o aviso do launcher do jaxe ao escolher DLSS sem os arquivos dela: uma janela "os arquivos da DLSS
+     ainda não estão aqui (~70 MB, do GitHub da NVIDIA); sem eles a imagem fica esticada e sem geração
+     de quadros. Baixar agora? Sim/Não". O nosso já baixa pelo botão "Baixar" no cartão de
+     configurações, mas só lá: pôr a mesma pergunta ao escolher DLSS (e AMD FSR) e ao clicar Jogar;
    - a escala de render na Series S (só 2/3, 0,7 e 1 não travam) e a DLSS na Series X (mundo sem luz);
    - o Prepare dele é bem mais lento que o nosso (medido em 02/12: ~7,7 pipelines/s nos ~3.700 já
      desenhados, ~88 mil no total): cada processo leva ~1 s para abrir; 40 por processo virou 150.

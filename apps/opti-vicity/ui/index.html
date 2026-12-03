@@ -195,6 +195,10 @@
   .ghost:hover:not(:disabled){background:rgba(255,255,255,.2);transform:translateY(-1px)}
   .ghost:disabled{opacity:.5;cursor:default}
   .ghost.danger{box-shadow:inset 0 0 0 1px rgba(255,122,138,.7)}
+  /* The window switch beside the console's: a glass circle, its icon the mode the game opens in. */
+  .ghost.round{width:34px;padding:0;display:grid;place-items:center}
+  .ghost.round svg{display:block;animation:pop .35s var(--spring)}
+  @keyframes pop{from{transform:scale(.6);opacity:0}to{transform:none;opacity:1}}
   .status{font-size:12px;min-height:17px;text-align:center;text-shadow:0 1px 6px rgba(40,0,60,.55)}
   .status.ok{color:#c9fff0} .status.warn{color:#fff1c2} .status.err{color:#ffd6dc} .status.muted{color:#fff}
 
@@ -367,7 +371,7 @@
         <button role="radio" data-v="0" title="Mais leve" data-en-title="Lighter">Series S</button>
         <button role="radio" data-v="1" title="Mais nítido, usa mais memória" data-en-title="Sharper, uses more memory">Series X</button>
       </div>
-      <button class="ghost" id="prepBtn" onclick="prepBtn()"></button>
+      <button class="ghost round" id="winBtn" onclick="winBtn()" aria-label="Tela cheia ou janela"></button>
     </div>
     <div class="status" id="status"></div>
   </div>
@@ -432,7 +436,10 @@
           <div class="seg" data-set="upscaler"><button data-v="game" data-en="The game's">Do jogo</button><button data-v="fsr">AMD FSR</button><button data-v="dlss">DLSS</button></div></div>
         <div class="row"><div class="t"><b data-en="AMD FSR files">Arquivos do AMD FSR</b><span id="fsrS"></span></div><button class="btn sm" id="fsrBtn" onclick="send('amd')"></button></div>
         <div class="row"><div class="t"><b data-en="DLSS files">Arquivos do DLSS</b><span id="dlssS"></span></div><button class="btn sm" id="dlssBtn" onclick="send('nvidia')"></button></div>
-        <div class="row"><div class="t"><b data-en="Render scale">Escala de renderização</b><span data-en="Lower = faster and softer">Menor = mais rápido e menos nítido</span></div>
+        <div class="row"><div class="t"><b data-en="Picture (Series S)">Imagem (Series S)</b><span data-en="720p is the game's own and the fastest; 756p is sharper at about the same speed; 1080p is the sharpest (DLAA with DLSS), much slower">720p é a do jogo e a mais rápida; 756p fica mais nítida quase na mesma velocidade; 1080p é a mais nítida (DLAA com DLSS), bem mais lenta</span></div>
+          <select class="sm" data-set="picture">
+            <option value="720" data-en="720p (game's own)">720p (do jogo)</option><option value="0.7" data-en="756p (sharper)">756p (mais nítida)</option><option value="native" data-en="1080p (DLAA, slower)">1080p (DLAA, mais lenta)</option></select></div>
+        <div class="row"><div class="t"><b data-en="Render scale (Series X)">Escala de renderização (Series X)</b><span data-en="Lower = faster and softer">Menor = mais rápido e menos nítido</span></div>
           <select class="sm" data-set="render_scale">
             <option value="quality" data-en="Quality (67%)">Qualidade (67%)</option><option value="balanced" data-en="Balanced (59%)">Equilibrado (59%)</option>
             <option value="performance" data-en="Performance (50%)">Desempenho (50%)</option><option value="ultraperformance" data-en="Ultra performance (33%)">Ultra desempenho (33%)</option></select></div>
@@ -440,7 +447,19 @@
           <select class="sm" data-set="framegen">
             <option value="0" data-en="Off">Desligada</option><option value="amd" data-en="AMD FSR 3 (2x, any card)">AMD FSR 3 (2x, qualquer placa)</option>
             <option value="2">DLSS 2x (RTX 40/50)</option><option value="3">DLSS 3x (RTX 50)</option><option value="4">DLSS 4x (RTX 50)</option><option value="5">DLSS 5x (RTX 50)</option><option value="6">DLSS 6x (RTX 50)</option></select></div>
-        <div class="row"><div class="t"><b data-en="Performance panel (F10: style, then hidden)">Painel de desempenho (F10: estilo, depois oculta)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
+        <div class="row"><div class="t"><b data-en="NVIDIA Reflex">NVIDIA Reflex</b><span data-en="Less delay between your input and the picture, with DLSS frame generation">Menos atraso entre o comando e a imagem, com a geração de quadros DLSS</span></div>
+          <button class="sw" data-set="reflex" aria-label="Reflex"></button></div>
+        <div class="row"><div class="t"><b data-en="World detail">Detalhe do mundo</b><span data-en="How far away buildings, trees and ground keep full detail. Performance: detail drops sooner, more fps">Até que distância prédios, árvores e chão ficam com detalhe total. Desempenho: o detalhe cai mais cedo, mais fps</span></div>
+          <select class="sm" data-set="world_detail">
+            <option value="performance" data-en="Performance (rec.)">Desempenho (rec.)</option><option value="balanced" data-en="Balanced">Equilibrado</option><option value="high" data-en="High (slowest)">Alto (mais lento)</option></select></div>
+        <div class="row"><div class="t"><b>Ray tracing</b><span data-en="The game's own ray tracing, slower. Software: on the shader cores. Hardware: on the RTX cores (a trial). Turns frame generation off; shaders are prepared again the first time">O ray tracing do próprio jogo, mais lento. Software: nos núcleos de shader. Hardware: nos núcleos RTX (em teste). Desliga a geração de quadros; os shaders são preparados de novo na primeira vez</span></div>
+          <select class="sm" data-set="ray_tracing">
+            <option value="off" data-en="Off">Desligado</option><option value="software">Software</option><option value="hardware" data-en="Hardware (RTX, trial)">Hardware (RTX, teste)</option></select></div>
+        <div class="row"><div class="t"><b data-en="Motion blur">Desfoque de movimento</b><span data-en="The game's own; off by default, it smears more at this frame rate">O do próprio jogo; desligado por padrão, borra mais nesta taxa de quadros</span></div>
+          <button class="sw" data-set="motion_blur" aria-label="Motion blur"></button></div>
+        <div class="row"><div class="t"><b data-en="Window">Janela</b><span data-en="Borderless covers the whole screen; Alt+Enter switches while playing">Sem borda cobre a tela inteira; Alt+Enter troca durante o jogo</span></div>
+          <div class="seg" data-set="windowed"><button data-v="0" data-en="Borderless">Sem borda</button><button data-v="1" data-en="Windowed">Em janela</button></div></div>
+        <div class="row"><div class="t"><b data-en="Performance panel (F10: style, then hidden)">Painel de desempenho (F10: estilo, depois oculta)</b><span data-en="fps, memory and the pipelines still compiling over the game">fps, memória e pipelines ainda compilando por cima do jogo</span></div>
           <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
       </div>
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="Preparing before playing avoids the long stalls the first time you reach each area. The first time on a PC it is done in full, once.">Preparar antes de jogar evita os travamentos longos na primeira vez em cada área. Na primeira vez num PC, é feito por completo, uma vez só.</p>
@@ -572,11 +591,19 @@ function render(){
     b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.disabled = busy !== 'idle';
   });
   const stopping = busy === 'preparing';
-  for (const b of [$('prepBtn'), $('shBtn')]) {
-    b.textContent = stopping ? L('Parar','Stop') : L('Preparar shaders','Prepare shaders');
-    b.classList.toggle('danger', stopping);
-    b.disabled = stopping ? false : !ready();
-  }
+  const sb = $('shBtn');
+  sb.textContent = stopping ? L('Parar','Stop') : L('Preparar shaders','Prepare shaders');
+  sb.classList.toggle('danger', stopping);
+  sb.disabled = stopping ? false : !ready();
+  // The window switch: the mode the game opens in; while preparing, the stop.
+  const wb = $('winBtn'), win = !!S.cfg.windowed;
+  const icon = stopping ? 'stop' : win ? 'window' : 'full';
+  if (wb.dataset.icon !== icon) { wb.innerHTML = WIN_ICONS[icon]; wb.dataset.icon = icon; }
+  wb.classList.toggle('danger', stopping);
+  wb.title = stopping ? L('Parar a preparação','Stop preparing')
+    : win ? L('Modo janela · clique para tela cheia','Windowed · click for fullscreen')
+    : L('Tela cheia · clique para modo janela','Fullscreen · click for windowed');
+  wb.disabled = stopping ? false : busy !== 'idle';
   const need = li && li.left >= 1000;
   $('railDot').hidden = $('navDot').hidden = !need;
   // the PC card, top right (the game folder lives in Settings)
@@ -724,6 +751,16 @@ function warmGo(){
   // Compile everything, then play; or play now with the pipelines made in the game.
   if (w === 'prep') { if (S.firstRun) { FR = true; STEP = 0; renderFirst(); } send('prepplay'); }
   else send('playnow');
+}
+const WIN_ICONS = {
+  full: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  window: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17"/></svg>',
+  stop: '<svg width="14" height="14" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/></svg>',
+};
+// Borderless over the whole screen or a window (the setting "windowed"; Alt+Enter switches in the game).
+function winBtn(){
+  if (S && S.busy === 'preparing') return send('stop');
+  set('windowed', S && S.cfg.windowed ? '0' : '1');
 }
 function prepBtn(){
   if (S && S.busy !== 'preparing' && S.firstRun) { FR = true; STEP = 0; renderFirst(); }
@@ -956,7 +993,7 @@ function demo(cmd){
   if (cmd === 'play' || cmd === 'prepare') return demoRun();
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
-    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd'},
+    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', world_detail:'performance', picture:'720', ray_tracing:'off', reflex:true, motion_blur:false, windowed:false},
     dlss:false, fsr:true, shaders:{known:83612, left:80500}, counting:false, firstSession:false, firstRun:/first/.test(location.hash), preload:{bytes:1.6*1073741824, own:true}, noask:false, nvidia:true, dxcache: 9.2*1073741824,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
   onMessage({t:'ram', total:32*1073741824, avail:21*1073741824, wanted:20*1073741824, warn:false, top:[]});

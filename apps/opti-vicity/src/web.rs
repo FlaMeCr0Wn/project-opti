@@ -621,7 +621,7 @@ fn send_state() {
         format!(
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
-                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{}}},"#,
+                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{},"world_detail":{},"picture":{},"ray_tracing":{},"reflex":{},"motion_blur":{},"windowed":{}}},"#,
                 r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
@@ -641,6 +641,12 @@ fn send_state() {
             esc(&c.render_scale),
             esc(&framegen),
             c.skip_prepare,
+            esc(&c.world_detail),
+            esc(&c.picture),
+            esc(&c.ray_tracing),
+            c.reflex,
+            c.motion_blur,
+            c.windowed,
             settings::streamline_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
             shaders,
@@ -1083,6 +1089,7 @@ fn on_page(text: &str) {
                     "render_scale" => c.render_scale = value.to_owned(),
                     "framegen" => c.framegen = value.to_owned(),
                     "skip_prepare" => c.skip_prepare = on,
+                    key if c.choose(key, value) => {}
                     _ => return,
                 }
                 c.save();
