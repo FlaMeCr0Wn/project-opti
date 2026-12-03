@@ -652,7 +652,7 @@ pub fn streamline_dir() -> Option<PathBuf> {
 }
 
 /// Whether this exe was built with DLSS upscaling (the `dlss` feature: NVIDIA's loader
-/// library linked in, so such a build is for one's own use, never released).
+/// library linked in; NVIDIA's DLLs are fetched by the launcher's button, never shipped).
 pub const DLSS_BUILT: bool = cfg!(feature = "dlss");
 
 /// Whether the setting `key` may be set to `value`: AMD FSR (as the upscaler

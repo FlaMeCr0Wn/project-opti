@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 # DLSS upscaling (jaxe's `dlss` feature): links NVIDIA's loader library from the DLSS SDK
-# (`JAXE_DLSS_SDK`), so a build with it is for one's own use only, never released.
+# (`JAXE_DLSS_SDK`). As jaxe's releases, the exe may go out with it; NVIDIA's DLLs never do (fetched by the launcher).
 dlss = ["jaxe/dlss"]
 
 [target.'cfg(windows)'.dependencies]
