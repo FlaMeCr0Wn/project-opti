@@ -123,6 +123,10 @@ pub(crate) fn translation() -> [u8; 32] {
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let _ = crate::host::host();
+    // opti-vicity: with `JAXE_HW_RT=1` the run starts hardware ray tracing first thing, which turns
+    // the translator's ray queries on and so changes every translation's key ([`build`]); started
+    // here too, so that what is put in the cache is what the run looks up.
+    let _ = crate::hwrt::active();
     let misses = MISSES.load(Ordering::Relaxed);
     host_shader(container)?;
     // (Counts other threads' misses too: the caller only adds them up.)

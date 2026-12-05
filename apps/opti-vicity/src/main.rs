@@ -987,6 +987,7 @@ mod ui {
                 cache: settings::cache_dir(),
                 force_prepare: force,
                 run,
+                minimal: false,
             })
         });
         let Some(plan) = plan else { return };

@@ -863,8 +863,13 @@ impl HostPipeline {
                 library.name(&name).as_deref(),
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateComputePipelineState(&desc) },
+                // SAFETY: as above; the copy shares the description's
+                // borrowed pointers (none is released) and the blob outlives the call.
+                |cached| unsafe {
+                    let mut d = std::ptr::read(&desc);
+                    d.CachedPSO = cached_pso(cached);
+                    host.device.CreateComputePipelineState(&d)
+                },
             );
             let pso = match made {
                 Ok(pso) => pso,
@@ -1056,8 +1061,13 @@ impl HostPipeline {
                 library_name,
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateGraphicsPipelineState(desc) },
+                // SAFETY: as above; the copy shares the description's
+                // borrowed pointers (none is released) and the blob outlives the call.
+                |cached| unsafe {
+                    let mut d = std::ptr::read(desc);
+                    d.CachedPSO = cached_pso(cached);
+                    host.device.CreateGraphicsPipelineState(&d)
+                },
             )
         };
         let mut made = make(&desc, &name(rect_gs.as_ref()));
@@ -1155,9 +1165,45 @@ pub(super) fn stream_pipeline<S>(
         name,
         // SAFETY: the stream holds whole subobjects pointing at live data.
         |library, name| unsafe { library.LoadPipeline(name, &desc) },
-        // SAFETY: as above.
-        || unsafe { device.CreatePipelineState(&desc) },
+        // SAFETY: as above; with a blob, a copy of the stream with the blob's
+        // subobject added, alive for the call.
+        |cached| match cached {
+            None => unsafe { device.CreatePipelineState(&desc) },
+            Some(blob) => {
+                let mut with = stream_with_blob(&*stream, blob);
+                let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
+                    SizeInBytes: with.len() * 8,
+                    pPipelineStateSubobjectStream: with.as_mut_ptr().cast(),
+                };
+                unsafe { device.CreatePipelineState(&desc) }
+            }
+        },
     )
+}
+
+/// opti-vicity: the driver's blob of a pipeline (`super::pack`) as a description's `CachedPSO`;
+/// none: compiled.
+fn cached_pso(blob: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
+    blob.map_or_else(Default::default, |b| D3D12_CACHED_PIPELINE_STATE {
+        pCachedBlob: b.as_ptr().cast(),
+        CachedBlobSizeInBytes: b.len(),
+    })
+}
+
+/// opti-vicity: `stream` (whole subobjects, pointer-aligned) followed by a
+/// `CACHED_PSO` subobject holding `blob`, as 8-byte words.
+pub(super) fn stream_with_blob<S>(stream: &S, blob: &[u8]) -> Vec<u64> {
+    let tail = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(Some(blob)));
+    let (head, rest) = (size_of::<S>(), size_of_val(&tail));
+    let mut words = vec![0u64; (head + rest).div_ceil(8)];
+    // SAFETY: both copied as bytes into a buffer large enough; the stream's
+    // pointers stay borrowed (nothing is dropped twice: the copies are bytes).
+    unsafe {
+        let to = words.as_mut_ptr().cast::<u8>();
+        std::ptr::copy_nonoverlapping(std::ptr::from_ref(stream).cast::<u8>(), to, head);
+        std::ptr::copy_nonoverlapping(std::ptr::from_ref(&tail).cast::<u8>(), to.add(head), rest);
+    }
+    words
 }
 
 /// Normalizes host `DEPTH_STENCIL1` state for pipelines with `DepthBoundsTestEnable`.

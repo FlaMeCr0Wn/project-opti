@@ -70,8 +70,10 @@ pub(crate) fn style_of(value: &str) -> u8 {
 
 /// `JAXE_OVERLAY=0`: the panel hidden at the start (F10 and the F1 menu show it).
 /// `JAXE_OVERLAY_STYLE=bar`: drawn as the bar at the top; `=detailed`: the detailed box.
+/// The first-load session (`JAXE_PRIME=1`) shows its banner and black screen instead, and F10
+/// does nothing then.
 fn visible_at_start() {
-    if std::env::var_os("JAXE_OVERLAY").is_some_and(|v| v == "0") {
+    if std::env::var_os("JAXE_OVERLAY").is_some_and(|v| v == "0") || crate::prime::on() {
         VISIBLE.store(false, Ordering::Relaxed);
     }
     if let Ok(value) = std::env::var("JAXE_OVERLAY_STYLE") {
@@ -276,6 +278,7 @@ pub(crate) fn set_frame(fps: f64, ms: f64, draws: f64) {
     FPS_X100.store((fps * 100.0) as u64, Ordering::Relaxed);
     MS_X100.store((ms * 100.0) as u64, Ordering::Relaxed);
     DRAWS_X100.store((draws * 100.0) as u64, Ordering::Relaxed);
+    crate::prime::frame(draws);
     let mut rates = RATES.lock().unwrap_or_else(|e| e.into_inner());
     rates.push_back(fps);
     while rates.len() > 30 {
@@ -308,6 +311,8 @@ fn frame_figures() -> (f64, f64) {
 pub(crate) fn start(hwnd: windows::Win32::Foundation::HWND, adapter: Option<IDXGIAdapter3>) {
     static ONCE: Once = Once::new();
     let game = hwnd.0 as usize;
+    // The first-load session's watcher, if it is not running yet.
+    crate::prime::on();
     ONCE.call_once(|| {
         let spawned = std::thread::Builder::new()
             .name("opti-overlay".into())
@@ -1118,6 +1123,96 @@ pub(crate) fn render_detailed(stats: &Stats, frame_h: usize) -> Option<Bitmap> {
 }
 
 
+/// The first-load session's phase in words.
+fn phase_text(phase: crate::prime::Phase) -> &'static str {
+    use crate::prime::Phase;
+    match phase {
+        Phase::Loading => t("Carregando\u{2026}", "Loading\u{2026}"),
+        Phase::World | Phase::Settling => t("Mundo carregado, anotando o que ele usa\u{2026}", "World loaded, noting what it uses\u{2026}"),
+        Phase::Done => t("Pronto, reiniciando\u{2026}", "Done, restarting\u{2026}"),
+    }
+}
+
+/// Draws the first-load session's banner (`JAXE_PRIME=1`, before the world is drawn) for a frame
+/// `frame_h` pixels tall: what the player is to do and what happens next, in the panel's style,
+/// sized to its content, for the top of the game window.
+pub(crate) fn render_prime_banner(frame_h: usize) -> Option<Bitmap> {
+    let s = scale(frame_h.max(1));
+    let px = |v: f32| (v * s).round() as i32;
+    let g = Gdi::new(s)?;
+    let first = t(
+        "Primeira carregada desta vers\u{e3}o: entre no jogo (A / Espa\u{e7}o).",
+        "First load of this version: enter the game (A / Space).",
+    );
+    let second = t(
+        "Depois ele termina de preparar tudo e reinicia sozinho, j\u{e1} pronto.",
+        "Then it finishes preparing everything and restarts by itself, ready.",
+    );
+    let (pad_x, pad_y, gap) = (px(18.0), px(10.0), px(4.0));
+    let (w1, h1) = g.measure(VALUE, first);
+    let (w2, h2) = g.measure(ROW, second);
+    let (w, h) = (w1.max(w2) + 2 * pad_x, pad_y + h1 + gap + h2 + pad_y);
+    let mut bm = Bitmap::new(w as usize, h as usize);
+    bm.fill_round((0, 0, w as usize, h as usize), 10.0 * s, BG, 228);
+    // A thin accent line along the left edge.
+    bm.fill_round((px(6.0) as usize, pad_y as usize, px(3.0) as usize, (h - 2 * pad_y) as usize), 1.5 * s, ACCENT, 255);
+    g.draw(&mut bm, VALUE, first, (w - w1) / 2, pad_y, WHITE);
+    g.draw(&mut bm, ROW, second, (w - w2) / 2, pad_y + h1 + gap, DIM);
+    Some(bm)
+}
+
+/// Draws the first-load session's screen (`JAXE_PRIME=1`, from the world on) for a client area
+/// `w` x `h`: opaque black over the whole of it, the session's progress centred, so that the
+/// title's own picture never shows while it loads the world unattended.
+pub(crate) fn render_prime(shown: &crate::prime::Shown, w: usize, h: usize) -> Option<Bitmap> {
+    let (w, h) = (w.max(1), h.max(1));
+    let s = scale(h) * 1.25;
+    let px = |v: f32| (v * s).round() as i32;
+    let g = Gdi::new(s)?;
+    let mut bm = Bitmap::new(w, h);
+    for p in bm.px.chunks_exact_mut(4) {
+        p.copy_from_slice(&[0, 0, 0, 255]);
+    }
+    let secs = shown.elapsed.as_secs();
+    let elapsed = format!("{}:{:02}", secs / 60, secs % 60);
+    // Only what is made, and what waits: the world keeps asking for more as it loads, so an "of
+    // how many" would grow under the player's eyes and read as a false total.
+    let mut counts = format!(
+        "{} {}  \u{b7}  {} {}",
+        shown.translated,
+        t("shaders traduzidos", "shaders translated"),
+        shown.made,
+        t("pipelines prontos", "pipelines ready"),
+    );
+    if shown.waiting > 0 {
+        counts.push_str(&format!("  \u{b7}  {} {}", shown.waiting, t("na fila", "queued")));
+    }
+    let done = shown.phase == crate::prime::Phase::Done;
+    let lines: [(usize, &str, [u8; 3], i32); 5] = [
+        (BIG, t("Preparando o jogo pela primeira vez", "Preparing the game for the first time"), WHITE, px(14.0)),
+        (
+            ROW,
+            t(
+                "O jogo carrega o mundo uma vez para ficar pronto e depois reinicia sozinho",
+                "The game loads the world once to get ready, then restarts by itself",
+            ),
+            DIM,
+            px(34.0),
+        ),
+        (VALUE, phase_text(shown.phase), if done { GREEN } else { ACCENT }, px(10.0)),
+        (BIG, &elapsed, WHITE, px(12.0)),
+        (ROW, &counts, DIMMER, 0),
+    ];
+    let height: i32 = lines.iter().map(|&(font, text, _, after)| g.measure(font, text).1 + after).sum();
+    let mut y = (h as i32 - height) / 2;
+    for &(font, text, colour, after) in &lines {
+        let (tw, th) = g.measure(font, text);
+        g.draw(&mut bm, font, text, (w as i32 - tw) / 2, y, colour);
+        y += th + after;
+    }
+    Some(bm)
+}
+
 /// Sets the layered window's picture and position in one go.
 ///
 /// # Safety
@@ -1218,6 +1313,69 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             tracing::warn!("overlay window not created");
             return;
         }
+        // The first-load session's black screen, over the game's whole client area: owned by the
+        // game's window and not topmost, so that it stays over the game when another program is
+        // in front (the player still sees no picture) and never covers that program.
+        let prime = crate::prime::on();
+        let prime_window = if prime {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                game,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            )
+        } else {
+            std::ptr::null_mut()
+        };
+        // Shown whether or not the game is in front: owned by the game's window, it stays just
+        // above it in the order of windows and goes behind whatever the player switched to.
+        let draw_prime = || {
+            if prime_window.is_null() {
+                return;
+            }
+            let mut client = std::mem::zeroed::<RECT>();
+            let mut origin = POINT { x: 0, y: 0 };
+            let show = IsWindow(game) != 0
+                && IsIconic(game) == 0
+                && IsWindowVisible(game) != 0
+                && GetClientRect(game, &mut client) != 0
+                && ClientToScreen(game, &mut origin) != 0
+                && client.right > 0
+                && client.bottom > 0;
+            // Before the world: the banner at the top, the game playable. From the world on: the
+            // black screen over all of it.
+            let black = crate::prime::blocking();
+            let drawn = || {
+                if black {
+                    render_prime(&crate::prime::shown(), client.right as usize, client.bottom as usize)
+                } else {
+                    render_prime_banner(client.bottom as usize)
+                }
+            };
+            let Some(bm) = show.then(drawn).flatten() else {
+                ShowWindow(prime_window, SW_HIDE);
+                return;
+            };
+            let at = if black {
+                origin
+            } else {
+                POINT {
+                    x: origin.x + (client.right - bm.w as i32).max(0) / 2,
+                    y: origin.y + margin(client.bottom as usize) as i32 * 2,
+                }
+            };
+            present(prime_window, &bm, at);
+            // (Its place in the order of windows is the owner's business: not touched.)
+            SetWindowPos(prime_window, std::ptr::null_mut(), at.x, at.y, bm.w as i32, bm.h as i32, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        };
         visible_at_start();
         tracing::info!(gpu = %gpu_name, panel = VISIBLE.load(Ordering::Relaxed), "overlay on (F10: panel style, then hidden)");
         let mut cpu = Cpu(0, 0);
@@ -1272,12 +1430,14 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             since.cost_ms = began.elapsed().as_secs_f64() * 1e3;
         };
         refresh(&mut cpu, &mut since);
+        draw_prime();
         let mut msg = std::mem::zeroed::<MSG>();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_TIMER && msg.hwnd == window {
                 if msg.wParam == REFRESH {
                     refresh(&mut cpu, &mut since);
-                } else {
+                    draw_prime();
+                } else if !prime {
                     // Edge-triggered: acts on the press, not the hold.
                     let d10 = GetAsyncKeyState(VK_F10) < 0;
                     if d10 && !f10 && ours_in_front() {
@@ -1386,6 +1546,20 @@ mod tests {
                 assert!(render(&stats, h).is_some());
                 assert!(render_bar(&stats, h).is_some());
                 assert!(render_detailed(&stats, h).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_load_screens_draw_opaque_and_sized() {
+        use crate::prime::{Phase, Shown};
+        for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+            assert!(render_prime_banner(h).is_some_and(|b| b.w < w && b.h < h / 4));
+            for phase in [Phase::World, Phase::Settling, Phase::Done] {
+                let shown = Shown { phase, elapsed: std::time::Duration::from_secs(75), translated: 1200, made: 3400, waiting: 12 };
+                let bm = render_prime(&shown, w, h).expect("drawn");
+                assert_eq!((bm.w, bm.h), (w, h));
+                assert!(bm.px.chunks_exact(4).all(|p| p[3] == 255), "the black screen hides the whole picture");
             }
         }
     }

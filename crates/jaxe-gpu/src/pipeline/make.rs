@@ -191,6 +191,11 @@ impl Pending {
         }
     }
 
+    /// Whether the skip list or a known-bad shader leaves it out (never made).
+    pub(super) fn is_left_out(&self) -> bool {
+        self.left_out.is_some()
+    }
+
     pub(super) fn key(&self) -> &str {
         &self.key
     }
@@ -451,6 +456,21 @@ pub(crate) fn early(p: &Arc<Pending>) {
     if !p.shaders.is_empty() && (p.scene_input || super::library::wanted_early(&p.key)) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, if p.scene_input { REQUESTED } else { EARLY });
+    } else if !p.shaders.is_empty() && ahead_on() {
+        start_ahead(p);
+    }
+}
+
+/// opti-vicity (from Darner, GPL-3.0-or-later): a sample-mask variant an earlier run drew with,
+/// started at the title's creation of its pipeline as an early one (`super::make_masked_early`).
+/// Its own key need not be on the early list: the list names it by the plain pipeline's.
+pub(crate) fn early_masked(p: &Arc<Pending>) {
+    if p.left_out.is_some() || p.shaders.is_empty() {
+        return;
+    }
+    if p.made.get().is_none() {
+        super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+        start(p, EARLY);
     }
 }
 
@@ -878,12 +898,122 @@ fn promote_in(queue: &Mutex<Queue>, p: &Pending) {
 }
 
 const NOT_QUEUED: u8 = 0;
-const EARLY: u8 = 1;
-const REQUESTED: u8 = 2;
+/// opti-vicity: made ahead of any draw from the pack, after everything else ([`ahead_on`]).
+const AHEAD: u8 = 1;
+const EARLY: u8 = 2;
+const REQUESTED: u8 = 3;
 /// Requested, and a frame waits for it: at the front of its list, after
 /// those awaited before it ([`Queue::promote`]).
-const AWAITED: u8 = 3;
-const MAKING: u8 = 4;
+const AWAITED: u8 = 4;
+const MAKING: u8 = 5;
+
+/// opti-vicity: whether every pipeline the title creates is made ahead of any draw, from the pack of
+/// prepared pipelines or the library, never compiled (`JAXE_AHEAD_ALL`, on; `=0`: only those earlier
+/// runs drew with start at creation, as before). The early list only knows the places earlier runs
+/// went to: in a place never seen, each pipeline was queued at its first draw, and the frame waited
+/// for it: on the first session after a clean (2026-12-05) the title's recording threads waited up to
+/// 118 ms a frame for pipelines, frames of 0.6-1.8 s, although 793 of the 1,037 made came from the
+/// pack. The title creates all its pipelines while it loads, so these are queued then, behind
+/// those asked for, and made by the workers when they have nothing else; not while the PC is short of
+/// memory ([`crate::residency::pressured`]).
+fn ahead_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("JAXE_AHEAD_ALL").is_none_or(|v| v != "0") && super::pack::has_any();
+        tracing::info!(on, "pipelines made ahead of their first draw from the pack (JAXE_AHEAD_ALL)");
+        on
+    })
+}
+
+/// opti-vicity: how many pipelines are made ahead at most (`JAXE_AHEAD_MAX`). All 81,044 the title
+/// created, made ahead on the first session after a clean (2026-12-05), took the game from 22 to
+/// 27.3 GB (some 62 KB each) and the PC's free memory to 0.1 GB, and the host device was removed
+/// after 6 minutes; the waits for pipelines had gone from 23 ms a frame (118 at most) to 0.1, and the
+/// frames over 100 ms from 26 a minute to 7. 16,000 (about 1 GB) on a PC of 32 GB or less, 40,000
+/// above; those the title creates first.
+fn ahead_max() -> u64 {
+    static MAX: OnceLock<u64> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        let default = if crate::residency::limited_host_ram() { 16_000 } else { 40_000 };
+        let max = std::env::var("JAXE_AHEAD_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default);
+        tracing::info!(max, "pipelines made ahead of their first draw, at most (JAXE_AHEAD_MAX)");
+        max
+    })
+}
+
+/// opti-vicity: the PC's free memory (the least of physical and commit) under which no pipeline is
+/// made ahead (`JAXE_AHEAD_FREE_MB`, 8192): the world, once loaded, takes several GB more.
+fn ahead_room() -> bool {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    let floor = *FLOOR.get_or_init(|| {
+        std::env::var("JAXE_AHEAD_FREE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(8192) << 20
+    });
+    crate::residency::headroom().is_none_or(|free| free >= floor) && !crate::residency::pressured()
+}
+
+/// opti-vicity: whether a worker may take a pipeline to make ahead now ([`ahead_max`], [`ahead_room`]).
+fn ahead_allowed() -> bool {
+    AHEAD_MADE.load(Ordering::Relaxed) < ahead_max() && ahead_room()
+}
+
+/// opti-vicity: pipelines made ahead ([`ahead_on`]), found in neither the library nor the pack (left to
+/// their first draw), and left out while the PC was short of memory, since the start.
+pub(crate) static AHEAD_MADE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_MISSED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// opti-vicity: queues `p` to be made ahead ([`ahead_on`]); not counted among those waiting.
+fn start_ahead(p: &Arc<Pending>) {
+    if !workers() || AHEAD_MADE.load(Ordering::Relaxed) >= ahead_max() {
+        return;
+    }
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if queue.push_as(p, AHEAD, false).is_some() {
+        AVAILABLE.notify_one();
+    }
+}
+
+impl Pending {
+    /// opti-vicity: makes this pipeline ahead of any draw, from the library or the pack alone. Where
+    /// neither has it, it goes back to wait for its first draw, or is made now if a draw asked for it
+    /// meanwhile (that draw found it being made and did not queue it).
+    fn make_ahead(self: &Arc<Self>) {
+        if self.made.get().is_some() {
+            return;
+        }
+        if is_bad_key(&self.key) || crate::residency::pressured() {
+            AHEAD_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            self.back_from_ahead();
+            return;
+        }
+        let _ = super::library::making_ahead(true);
+        let built = HostPipeline::new(&self.shaders, self.graphics.as_deref());
+        let missed = super::library::making_ahead(false);
+        if missed && built.is_none() {
+            AHEAD_MISSED.fetch_add(1, Ordering::Relaxed);
+            self.back_from_ahead();
+            return;
+        }
+        let made = AHEAD_MADE.fetch_add(1, Ordering::Relaxed) + 1;
+        if made.is_power_of_two() && made >= 256 {
+            tracing::info!(
+                made,
+                missed = AHEAD_MISSED.load(Ordering::Relaxed),
+                skipped = AHEAD_SKIPPED.load(Ordering::Relaxed),
+                "pipelines made ahead of their first draw (JAXE_AHEAD_ALL=0: not)"
+            );
+        }
+        self.make_with(move || built);
+    }
+
+    /// Back to not queued after an ahead make that did not make it; made now if a draw asked meanwhile.
+    fn back_from_ahead(&self) {
+        let _ = self.queue_state.compare_exchange(MAKING, NOT_QUEUED, Ordering::Relaxed, Ordering::Relaxed);
+        if self.used.load(Ordering::Relaxed) {
+            self.make();
+        }
+    }
+}
 
 /// How many workers may make pipelines at once that are known to take long
 /// and that no draw has asked for: a quarter of them. On a fresh cache (a
@@ -914,6 +1044,8 @@ struct Queue {
     slow: VecDeque<Arc<Pending>>,
     slow_now: usize,
     requested: VecDeque<Arc<Pending>>,
+    /// opti-vicity: those made ahead of any draw, after all the others ([`ahead_on`]).
+    ahead: VecDeque<Arc<Pending>>,
 }
 
 impl Queue {
@@ -924,7 +1056,15 @@ impl Queue {
             slow: VecDeque::new(),
             slow_now: 0,
             requested: VecDeque::new(),
+            ahead: VecDeque::new(),
         }
+    }
+
+    /// opti-vicity: the next to make ahead that nothing promoted meanwhile.
+    fn pop_ahead(&mut self) -> Option<Arc<Pending>> {
+        let p = std::iter::from_fn(|| self.ahead.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == AHEAD)?;
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        Some(p)
     }
 
     /// Queues an unrequested pipeline or promotes one queued at creation.
@@ -939,7 +1079,9 @@ impl Queue {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
-        if priority == REQUESTED && p.screen && screens_first() {
+        if priority == AHEAD {
+            self.ahead.push_back(p.clone());
+        } else if priority == REQUESTED && p.screen && screens_first() {
             self.screen.push_back(p.clone());
         } else if priority == REQUESTED {
             self.requested.push_back(p.clone());
@@ -948,7 +1090,8 @@ impl Queue {
         } else {
             self.early.push_back(p.clone());
         }
-        Some(prev == NOT_QUEUED)
+        // (One queued ahead is not counted among those waiting: it is, once promoted.)
+        Some(prev == NOT_QUEUED || (prev == AHEAD && priority != AHEAD))
     }
 
     /// Moves `p` from its place among those asked for to the front, after
@@ -1032,11 +1175,30 @@ fn start(p: &Arc<Pending>, priority: u8) {
 /// Workers that make passes over the screen alone, besides the others.
 const SCREEN_WORKERS: usize = 2;
 
-fn next(screens_only: bool) -> Arc<Pending> {
+/// The next pipeline to make, and whether it is one to make ahead of any draw ([`ahead_on`]).
+fn next(screens_only: bool) -> (Arc<Pending>, bool) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if let Some(p) = queue.pop(screens_only, slow_limit()) {
-            return p;
+            return (p, false);
+        }
+        if !screens_only && !queue.ahead.is_empty() && AHEAD_MADE.load(Ordering::Relaxed) >= ahead_max() {
+            // The most were made: the others back to wait for their first draw.
+            for p in std::mem::take(&mut queue.ahead) {
+                let _ = p.queue_state.compare_exchange(AHEAD, NOT_QUEUED, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            tracing::info!(made = AHEAD_MADE.load(Ordering::Relaxed), "pipelines made ahead: the most (JAXE_AHEAD_MAX) reached");
+        }
+        if !screens_only && !queue.ahead.is_empty() {
+            if ahead_allowed() {
+                if let Some(p) = queue.pop_ahead() {
+                    return (p, true);
+                }
+            } else {
+                // (Not now: looked at again in a second, as the PC's free memory is.)
+                queue = AVAILABLE.wait_timeout(queue, Duration::from_secs(1)).map_or_else(|e| e.into_inner().0, |(q, _)| q);
+                continue;
+            }
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -1087,7 +1249,11 @@ fn workers() -> bool {
                         let _ = SetThreadPriority(GetCurrentThread(), priority);
                     }
                     loop {
-                        let p = next(screens_only);
+                        let (p, ahead) = next(screens_only);
+                        if ahead {
+                            p.make_ahead();
+                            continue;
+                        }
                         p.make();
                         if p.was_slow.load(Ordering::Relaxed) {
                             let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1097,7 +1263,7 @@ fn workers() -> bool {
                         if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
                             drained();
                         } else {
-                            super::library::save(false);
+                            super::library::save_in_play();
                         }
                     }
                 });
@@ -1115,18 +1281,19 @@ fn workers() -> bool {
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
 /// The workers ran out of work: logged after a batch of 10 or more, and
-/// the cache saved (at most every 20 s).
+/// the cache saved (in play at most every 180 s, `library::save_in_play`).
 fn drained() {
     use super::library::{EARLY, LOADED, MADE};
     if PEAK.swap(0, Ordering::Relaxed) >= 10 {
         tracing::info!(
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
+            from_pack = super::pack::FROM_PACK.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
             "host pipelines all made"
         );
     }
-    super::library::save(false);
+    super::library::save_in_play();
 }
 
 #[cfg(test)]

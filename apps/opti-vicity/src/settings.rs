@@ -75,6 +75,9 @@ pub struct Config {
     pub motion_blur: bool,
     /// A window with a border instead of borderless over the whole screen (Alt+Enter switches).
     pub windowed: bool,
+    /// How much of the CPU compiling everything takes (the Play dialog's second page): "low",
+    /// "medium" (the default) or "high" (`work::prepare_jobs`).
+    pub prepare_cpu: String,
 }
 
 impl Default for Config {
@@ -98,6 +101,7 @@ impl Default for Config {
             reflex: true,
             motion_blur: false,
             windowed: false,
+            prepare_cpu: "medium".into(),
         }
     }
 }
@@ -127,7 +131,7 @@ impl Config {
                 "framegen" if !value.is_empty() => cfg.framegen = value.to_ascii_lowercase(),
                 "lazy_gpu_view" => cfg.lazy_gpu_view = on,
                 "skip_prepare" => cfg.skip_prepare = on,
-                "world_detail" | "picture" | "ray_tracing" | "reflex" | "motion_blur" | "windowed" => {
+                "world_detail" | "picture" | "ray_tracing" | "reflex" | "motion_blur" | "windowed" | "prepare_cpu" => {
                     cfg.choose(key, value);
                 }
                 _ => {}
@@ -188,6 +192,7 @@ impl Config {
             "reflex" => self.reflex = on,
             "motion_blur" => self.motion_blur = on,
             "windowed" => self.windowed = on,
+            "prepare_cpu" if matches!(value.as_str(), "low" | "medium" | "high") => self.prepare_cpu = value,
             _ => return false,
         }
         true
@@ -213,13 +218,14 @@ impl Config {
             u8::from(self.lazy_gpu_view),
             u8::from(self.skip_prepare)
         ) + &format!(
-            "world_detail={}\npicture={}\nray_tracing={}\nreflex={}\nmotion_blur={}\nwindowed={}\n",
+            "world_detail={}\npicture={}\nray_tracing={}\nreflex={}\nmotion_blur={}\nwindowed={}\nprepare_cpu={}\n",
             self.world_detail,
             self.picture,
             self.ray_tracing,
             u8::from(self.reflex),
             u8::from(self.motion_blur),
-            u8::from(self.windowed)
+            u8::from(self.windowed),
+            self.prepare_cpu
         );
         let _ = std::fs::create_dir_all(local_dir());
         let _ = std::fs::write(config_file(), text);

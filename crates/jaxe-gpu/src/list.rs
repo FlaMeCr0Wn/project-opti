@@ -2306,7 +2306,7 @@ extern "system" fn sample_mask_x(this: This, mask: u64) {
 
 /// Whether the title's sample mask is followed ([`sample_mask_x`]); on unless
 /// `JAXE_SAMPLE_MASK=0`.
-fn sample_mask_on() -> bool {
+pub(crate) fn sample_mask_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| sample_mask_switch(std::env::var_os("JAXE_SAMPLE_MASK").as_deref()))
 }

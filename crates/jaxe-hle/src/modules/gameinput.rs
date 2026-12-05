@@ -1516,7 +1516,7 @@ mod host {
             if self.swallow_left && !left {
                 self.swallow_left = false;
             }
-            let menus = jaxe_menu::is_open()
+            let menus = jaxe_menu::is_open() || jaxe_gpu::prime::blocking()
                 || jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed);
             let Some(window) = window.filter(|_| look_enabled() && !menus) else {
                 self.release();
@@ -1574,7 +1574,8 @@ mod host {
     fn withhold(mut pad: PadState) -> PadState {
         // upstream: the F1 settings menu takes the whole pad while shown, and View and Menu held together
         // (what opens it) never reach the title.
-        if jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+        // opti-vicity: and so does the first-load session (`JAXE_PRIME=1`) once it has taken over.
+        if jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) || jaxe_gpu::prime::blocking() {
             return PadState::default();
         }
         if pad.buttons & (MENU | VIEW) == MENU | VIEW {
@@ -1608,7 +1609,9 @@ mod host {
             state.Gamepad.wButtons &= !jaxe_menu::withheld_pad();
             // upstream: the F1 settings menu takes the whole pad while shown; View and Menu held together
             // (what opens it) never reach the title.
-            if jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            // opti-vicity: likewise once the first-load session (`JAXE_PRIME=1`) has taken over (the
+            // world is drawn): the title is nobody's to play, and only the scripted presses below reach it.
+            if jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) || jaxe_gpu::prime::blocking() {
                 state.Gamepad = Default::default();
             }
             state.Gamepad.wButtons &= !settings_combo(state.Gamepad.wButtons);
@@ -1724,7 +1727,8 @@ mod host {
             if jaxe_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
                 return Vec::new();
             }
-            if focused_window().is_some() {
+            // opti-vicity: no player keys once the first-load session has taken over (the scripted ones stay).
+            if focused_window().is_some() && !jaxe_gpu::prime::blocking() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
                 let held: Vec<u8> = (0x08..=0xFE_u8)
@@ -1831,6 +1835,10 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            // opti-vicity: nobody holds the pad once the first-load session has taken over.
+            if jaxe_gpu::prime::blocking() {
+                return;
+            }
             if self.sony_slot() == Some(slot) {
                 self.sony.rumble(low, high);
                 return;

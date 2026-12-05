@@ -621,7 +621,7 @@ fn send_state() {
         format!(
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
-                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{},"world_detail":{},"picture":{},"ray_tracing":{},"reflex":{},"motion_blur":{},"windowed":{}}},"#,
+                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{},"world_detail":{},"picture":{},"ray_tracing":{},"reflex":{},"motion_blur":{},"windowed":{},"prepare_cpu":{}}},"dlssBuilt":{},"#,
                 r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
@@ -647,6 +647,8 @@ fn send_state() {
             c.reflex,
             c.motion_blur,
             c.windowed,
+            esc(&c.prepare_cpu),
+            settings::DLSS_BUILT,
             settings::streamline_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
             shaders,
@@ -751,6 +753,76 @@ fn cache_info() {
     });
 }
 
+/// What earlier builds of the launcher left in its folder that this one never reads: the previous
+/// engine's cache (`cache`: another translator, so nothing of it is reused; 8.8 GB on the
+/// developer's PC) and the book backups taken when the engine changed (`book-backup-*`). Not the
+/// saves (`data`, `save-backups`), the current cache (`cache-jaxe`) nor the logs.
+fn leftovers() -> Vec<PathBuf> {
+    let dir = settings::local_dir();
+    let mut out = Vec::new();
+    let old = dir.join("cache");
+    if old.is_dir() && old != settings::cache_dir() {
+        out.push(old);
+    }
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() && entry.file_name().to_string_lossy().starts_with("book-backup-") {
+            out.push(entry.path());
+        }
+    }
+    out
+}
+
+/// How much [`leftovers`] holds (`{"t":"leftovers","bytes":...}`), measured off the window's
+/// thread: the page offers to delete it when it is worth it.
+fn leftovers_info() {
+    std::thread::spawn(|| {
+        let bytes: u64 = leftovers().iter().map(|d| folder_size(d)).sum();
+        on_window(move || send(&format!(r#"{{"t":"leftovers","bytes":{bytes}}}"#)));
+    });
+}
+
+/// Deletes [`leftovers`] (the page's "Clean" on the notice), going on past files in use.
+fn clear_leftovers() {
+    state(|st| st.clearing = true);
+    send_state();
+    std::thread::spawn(|| {
+        let (mut before, mut left) = (0, 0);
+        for dir in leftovers() {
+            before += folder_size(&dir);
+            if std::fs::remove_dir_all(&dir).is_err() {
+                left += remove_contents(&dir);
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+        let freed = before.saturating_sub(left);
+        on_window(move || {
+            state(|st| st.clearing = false);
+            let mut text = format!(
+                "{} {:.1} GB.",
+                t("Liberado:", "Freed:"),
+                freed as f64 / f64::from(1 << 30)
+            );
+            text += t(
+                "\n\nSeus saves e os shaders preparados desta versão continuam como estavam.",
+                "\n\nYour saves and this version's prepared shaders are as they were.",
+            );
+            if left > 0 {
+                text += &format!(
+                    "{} {:.1} GB.",
+                    t(
+                        "\n\nAlguns arquivos estavam em uso (por outro programa) e ficaram:",
+                        "\n\nSome files were in use (by another program) and stayed:",
+                    ),
+                    left as f64 / f64::from(1 << 30)
+                );
+            }
+            send_alert(t("Arquivos antigos apagados", "Old files deleted"), &text);
+            send_state();
+            leftovers_info();
+        });
+    });
+}
+
 /// A clean test: the launcher's cache (translated shaders, prepared
 /// pipelines, the list of what the game used, the prepared stamp) deleted,
 /// with the driver's own cache for the engine (`crate::drivercache`), and with
@@ -813,23 +885,41 @@ fn clear_cache(nvidia: bool) {
 
 /// Deletes what is inside `dir` (not `dir` itself), going on past files in
 /// use; the bytes that stayed.
-/// The book of what the title creates (`pipelines\known-*.bin`): no cache but
-/// the game's own code, written while it loads. Prepare reads it to compile
-/// every pipeline; without it Prepare has nothing to compile until a session.
-const BOOK: [&str; 2] = ["known-shaders.bin", "known-pipelines.bin"];
+/// What a clean test keeps. The book of what the title creates (`pipelines\known-*.bin`): no
+/// cache but the game's own code, written while it loads. Prepare reads it to compile every
+/// pipeline; without it Prepare has nothing to compile until a session. And the list of the static samplers the game made, in the order the
+/// engine lays them out (`jaxe_gpu::pipeline::places`). A compiled pipeline holds its samplers'
+/// places, so a Prepare without the list compiles pipelines the game then makes again
+/// (2026-12-03, after a clean: 1,856 made in the game, 4 minutes at 1-2 fps). And the list of the
+/// pipelines drawn with under the console's sample mask: their masked variants are in no book, so
+/// Prepare makes them from that list (the first session after a clean compiled all 244 in play,
+/// 2026-12-05).
+const KEPT: [&str; 4] = ["known-shaders.bin", "known-pipelines.bin", "static-samplers.txt", "masked-pipelines.txt"];
 
-/// Empties the launcher's cache for a clean test, all but the book ([`BOOK`]).
+/// Empties the launcher's cache for a clean test, all but the book and the samplers' list ([`KEPT`]).
 /// Bytes it could not remove.
 fn remove_cache(cache: &Path) -> u64 {
     let pipelines = cache.join("pipelines");
-    let keep = std::env::temp_dir().join(format!("opti-book-{}", std::process::id()));
+    // An engine from before the masked list marked those in the early list (`<key>+mask`), which goes.
+    if !pipelines.join("masked-pipelines.txt").exists()
+        && let Ok(early) = std::fs::read_to_string(pipelines.join("early-pipelines.txt"))
+    {
+        let masked: Vec<&str> = early.lines().filter_map(|l| l.trim().strip_suffix("+mask")).collect();
+        if !masked.is_empty() {
+            let _ = std::fs::write(pipelines.join("masked-pipelines.txt"), masked.join("\n"));
+        }
+    }
+    // (One folder a call: two at once must not move each other's files.)
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let keep = std::env::temp_dir().join(format!("opti-book-{}-{call}", std::process::id()));
     let _ = std::fs::create_dir_all(&keep);
-    for name in BOOK {
+    for name in KEPT {
         let _ = std::fs::rename(pipelines.join(name), keep.join(name));
     }
     let left = remove_contents(cache);
     let _ = std::fs::create_dir_all(&pipelines);
-    for name in BOOK {
+    for name in KEPT {
         let (from, to) = (keep.join(name), pipelines.join(name));
         if std::fs::rename(&from, &to).is_err() && from.is_file() {
             // Another drive: copied, then let go.
@@ -956,16 +1046,26 @@ fn on_page(text: &str) {
             count();
             watch_ram();
             fetch_video();
+            leftovers_info();
         }
         // The licence travels inside the exe (no LICENSE file ships beside it).
         "license" => send(&format!(r#"{{"t":"license","text":{}}}"#, esc(include_str!("../../../LICENSE")))),
         "videoready" => send(&format!(r#"{{"t":"video","src":"https://{ASSET_HOST}/{VIDEO_NAME}"}}"#)),
-        "play" if idle => go(true, false, false),
-        // The dialog's "play without compiling": this start only, the pipelines not made ahead.
-        "playnow" if idle => go(true, false, true),
-        // The dialog's "compile everything": every pipeline left made, then the game.
-        "prepplay" if idle => go(true, true, false),
-        "prepare" if idle => go(false, true, false),
+        "play" if idle => go(true, false, false, false),
+        // Play without compiling (the setting "skip_prepare"): this start only, the pipelines not made ahead.
+        "playnow" if idle => go(true, false, true, false),
+        // The dialog's "compile everything" (its second page: how much CPU, saved): every pipeline
+        // left made, then the game.
+        "prepplay" if idle => {
+            pick_cpu(parts.next());
+            go(true, true, false, false);
+        }
+        // The dialog's "compile the minimum": what earlier runs drew with, then the game.
+        "playmin" if idle => {
+            pick_cpu(parts.next());
+            go(true, false, false, true);
+        }
+        "prepare" if idle => go(false, true, false, false),
         "stop" => {
             if state(|st| st.busy == Busy::Preparing) {
                 send_status(t("Parando…", "Stopping…"), "muted");
@@ -984,6 +1084,7 @@ fn on_page(text: &str) {
         "saveimport" if idle => import_save(),
         "cacheinfo" => cache_info(),
         "cacheclear" if idle => clear_cache(parts.next() == Some("1")),
+        "leftoversclear" if idle => clear_leftovers(),
         "savefresh" if idle => fresh_save(),
         "savedrop" => match parts.next() {
             Some(path) if idle => import_archive(PathBuf::from(path)),
@@ -1100,10 +1201,20 @@ fn on_page(text: &str) {
     }
 }
 
+/// The CPU use the Play dialog picked for compiling (`Config::prepare_cpu`), kept for the next time.
+fn pick_cpu(cpu: Option<&str>) {
+    let Some(cpu) = cpu else { return };
+    state(|st| {
+        if st.cfg.choose("prepare_cpu", cpu) {
+            st.cfg.save();
+        }
+    });
+}
+
 /// Play (`run`) or Prepare (`force` without `run`).
 /// Starts the work: `run` the game after, `force` prepare even if done, `skip` the
 /// pipelines this once (the shaders are still translated).
-fn go(run: bool, force: bool, skip: bool) {
+fn go(run: bool, force: bool, skip: bool, minimal: bool) {
     let plan = state(|st| {
         let engine = st.engine.clone()?;
         let game = st.cfg.game.as_deref().and_then(settings::game_folder)?;
@@ -1112,7 +1223,7 @@ fn go(run: bool, force: bool, skip: bool) {
         st.run_after = run;
         let mut cfg = st.cfg.clone();
         cfg.skip_prepare |= skip;
-        Some(Plan { engine, game, cfg, cache: settings::cache_dir(), force_prepare: force, run })
+        Some(Plan { engine, game, cfg, cache: settings::cache_dir(), force_prepare: force, run, minimal })
     });
     let Some(plan) = plan else { return };
     send_state();
@@ -1175,7 +1286,7 @@ fn on_event(event: Event) {
                 }
             });
             send_status(t("Reiniciando com as novas opções…", "Restarting with the new options…"), "muted");
-            go(true, false, false);
+            go(true, false, false, false);
         }
         Event::Exited(code, session) => {
             state(|st| st.busy = Busy::Idle);
@@ -1648,7 +1759,7 @@ mod tests {
         let pipelines = dir.join("pipelines");
         std::fs::create_dir_all(dir.join("shaders")).unwrap();
         std::fs::create_dir_all(&pipelines).unwrap();
-        for name in BOOK.iter().chain(&["host-pipelines.bin", "warm-done.txt"]) {
+        for name in KEPT.iter().chain(&["host-pipelines.bin", "warm-done.txt"]) {
             std::fs::write(pipelines.join(name), name.as_bytes()).unwrap();
         }
         std::fs::write(dir.join(r"shaders\x.dxil"), b"x").unwrap();
@@ -1658,9 +1769,21 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["known-pipelines.bin", "known-shaders.bin"]);
+        assert_eq!(left, ["known-pipelines.bin", "known-shaders.bin", "masked-pipelines.txt", "static-samplers.txt"]);
         assert_eq!(std::fs::read(pipelines.join("known-shaders.bin")).unwrap(), b"known-shaders.bin");
         assert!(!dir.join("shaders").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_clean_test_keeps_the_masked_marks_of_an_older_early_list() {
+        let dir = std::env::temp_dir().join(format!("opti-clean-masked-{}", std::process::id()));
+        let pipelines = dir.join("pipelines");
+        std::fs::create_dir_all(&pipelines).unwrap();
+        std::fs::write(pipelines.join("early-pipelines.txt"), "aa\nbb+mask\ncc\ndd+mask").unwrap();
+        assert_eq!(remove_cache(&dir), 0);
+        assert!(!pipelines.join("early-pipelines.txt").exists());
+        assert_eq!(std::fs::read_to_string(pipelines.join("masked-pipelines.txt")).unwrap(), "bb\ndd");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

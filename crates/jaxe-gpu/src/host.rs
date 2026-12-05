@@ -1832,8 +1832,10 @@ pub(crate) struct HostList {
     /// twin ([`TwinUse`]).
     twins: Mutex<ByCopy<TwinUse>>,
     /// The list that runs those transitions just before this one, made
-    /// when the list first has such transitions ([`lazy_prelude`]).
-    prelude: OnceLock<Option<ListPrelude>>,
+    /// when the list first has such transitions ([`lazy_prelude`]); with
+    /// [`prelude_pool`], taken from [`PRELUDES`] then and given back at the
+    /// list's reset.
+    prelude: Mutex<Option<ListPrelude>>,
     /// The pipelines the list binds, for reports of slow submissions.
     pipelines: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// What its indirect executions ran, for the report of a removed device.
@@ -1893,6 +1895,26 @@ type ListPrelude = (Mutex<(ID3D12CommandAllocator, u64)>, ID3D12GraphicsCommandL
 /// A prelude just made, as a host list keeps it.
 fn list_prelude((allocator, list): Prelude) -> ListPrelude {
     (Mutex::new((allocator, now_ms())), list)
+}
+
+/// opti-vicity (from foxhound's VICTORY_PRELUDE_POOL, GPL-3.0-or-later):
+/// preludes no list holds. Each host list kept its own from its first
+/// submission that needed one until the list went: 1,042 preludes beside
+/// 1,436 host lists here, and the process's private bytes grew 3,528 MB
+/// while lists were made (2026-12-05); foxhound counted about 1,100 alive
+/// instead of about 190 with the pool. A prelude is used only while its
+/// list's submission runs, so a list takes one then and gives it back at its
+/// reset ([`HostList::reset`]); the lists in the air hold theirs.
+static PRELUDES: Mutex<Vec<ListPrelude>> = Mutex::new(Vec::new());
+
+/// The most preludes [`PRELUDES`] keeps; past it a given-back one goes.
+const PRELUDES_KEPT: usize = 256;
+
+/// Whether preludes are shared through [`PRELUDES`].
+/// `JAXE_PRELUDE_POOL=0`: each list keeps its own, as before.
+fn prelude_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_PRELUDE_POOL").is_none_or(|v| v != "0"))
 }
 
 /// Whether a host list's prelude is made when the list first needs one. A
@@ -6450,9 +6472,9 @@ impl Host {
                 &allocator,
                 None,
             )?;
-            let prelude = OnceLock::new();
+            let prelude = Mutex::new(None);
             if !lazy_prelude() {
-                let _ = prelude.set(self.make_prelude().map(list_prelude));
+                *prelude.lock().unwrap_or_else(|e| e.into_inner()) = self.make_prelude().map(list_prelude);
             }
             #[cfg(feature = "diagnostics")]
             let notes = std::sync::Arc::<Mutex<Vec<Note>>>::default();
@@ -9267,6 +9289,16 @@ impl HostList {
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
         self._alive.used();
+        // Nor runs its prelude: the next submission to need one takes it
+        // ([`prelude_pool`]).
+        if prelude_pool()
+            && let Some(prelude) = self.prelude.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            let mut kept = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.len() < PRELUDES_KEPT {
+                kept.push(prelude);
+            }
+        }
         self.hudless.store(0, Ordering::Relaxed);
         *self.gbuffer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.gate.store(0, Ordering::Relaxed);
@@ -9744,11 +9776,12 @@ impl HostList {
         // (Made, if it is the list's first, and recorded: `SPLIT`.)
         #[cfg(feature = "diagnostics")]
         let preluding = std::time::Instant::now();
-        let Some((allocator, list)) = self
-            .prelude
-            .get_or_init(|| host().and_then(|h| h.make_prelude()).map(list_prelude))
-            .as_ref()
-        else {
+        let mut held = self.prelude.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            let kept = if prelude_pool() { PRELUDES.lock().unwrap_or_else(|e| e.into_inner()).pop() } else { None };
+            *held = kept.or_else(|| host().and_then(|h| h.make_prelude()).map(list_prelude));
+        }
+        let Some((allocator, list)) = held.as_ref() else {
             fail(format_args!("no host list for a state prelude"));
         };
         let mut allocator = allocator.lock().unwrap_or_else(|e| e.into_inner());

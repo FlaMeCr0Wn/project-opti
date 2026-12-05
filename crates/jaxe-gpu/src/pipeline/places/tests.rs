@@ -323,7 +323,7 @@ fn pipeline(
                 library::pipeline(
                     name,
                     |library, name| library.LoadGraphicsPipeline(name, &desc),
-                    || device.CreateGraphicsPipelineState(&desc),
+                    |_| device.CreateGraphicsPipelineState(&desc),
                 )
             }
             "s" => {
@@ -350,7 +350,7 @@ fn pipeline(
                 library::pipeline(
                     name,
                     |library, name| library.LoadComputePipeline(name, &desc),
-                    || device.CreateComputePipelineState(&desc),
+                    |_| device.CreateComputePipelineState(&desc),
                 )
             }
         }
@@ -995,9 +995,10 @@ fn what_a_precompile_makes_the_game_finds_in_the_drivers_cache() {
         println!("not an NVIDIA card: nothing held against the times");
         return;
     }
-    // The precompile's process held the places and never asked the library about them.
+    // The precompile's process held the places and never asked the library about them; opti-vicity:
+    // its pipelines are named by their places all the same, for the pack of prepared pipelines.
     assert_eq!((warm.places.as_str(), warm_before.places.as_str()), ("unasked", "none"));
-    assert!(warm.pipes.iter().all(|p| p.usage == "skip"), "{warm:?}");
+    assert!(warm.pipes.iter().all(|p| p.usage == "placed"), "{warm:?}");
     let sum = |ran: &Ran| ran.pipes.iter().map(|p| p.ms).sum::<f64>();
     assert!(
         sum(&game) * 4.0 < sum(&warm),

@@ -317,6 +317,32 @@
   .opt.on{box-shadow:inset 0 0 0 1.5px var(--pink);background:rgba(255,95,162,.08)}
   .opt input{accent-color:var(--pink)}
   .opt small{display:block;color:var(--ink2)}
+  /* The Play dialog's pages: how to prepare, then (compile everything) how much CPU. */
+  .page[hidden]{display:none}
+  .page.on{animation:fade .25s var(--ease)}
+  .tag{display:inline-block;vertical-align:1px;font-size:10px;line-height:16px;padding:0 7px;border-radius:999px;background:rgba(255,95,162,.16);color:#ffc2dc;margin-left:6px;font-weight:600}
+  .cpu{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 2px}
+  .cpu .opt{flex-direction:column;align-items:center;text-align:center;margin:0;padding:14px 10px 12px;gap:4px}
+  .cpu .opt input{display:none}
+  .cpu .opt b{font-size:13.5px}
+  .cpu .opt small{font-size:11.5px;line-height:1.35}
+  .cpu .est{color:#fff;font-weight:500;font-size:12px;margin-top:2px}
+  .bars{display:flex;gap:4px;align-items:flex-end;height:24px;margin-bottom:4px}
+  .bars i{width:7px;border-radius:3px;background:var(--line2);transition:background .25s}
+  .bars i:nth-child(1){height:9px} .bars i:nth-child(2){height:16px} .bars i:nth-child(3){height:24px}
+  .bars i.lit{background:var(--ink3)}
+  .opt.on .bars i.lit{background:var(--grad)}
+  .hint{font-size:12px;color:var(--ink3);margin:10px 2px 0}
+  /* The warning before a stretched picture: the same small scene twice, the left one drawn at a
+     tenth of the size and blown up (pixelated), the right one sharp. */
+  .cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:2px auto 10px;max-width:360px}
+  #stretch .note{margin:8px 0 10px;padding:10px 13px}
+  #stretch p{margin-bottom:10px}
+  .cmp figure{margin:0}
+  .cmp canvas{width:100%;aspect-ratio:16/9;border-radius:12px;display:block;box-shadow:inset 0 0 0 1px var(--line)}
+  .cmp canvas.px{image-rendering:pixelated}
+  .cmp figcaption{font-size:11.5px;color:var(--ink3);text-align:center;margin-top:6px}
+  .cmp figcaption b{color:var(--ink2);font-weight:500}
   .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px;margin:0 0 14px;padding:12px 14px;border-radius:14px;background:var(--card2)}
   .kv .k{color:var(--ink2)} .kv .path{font-family:Consolas,monospace;font-size:12px;word-break:break-all}
   .sact{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:12px 14px;border:0;border-radius:14px;background:var(--card2);color:#fff;margin-bottom:8px;cursor:pointer;font:inherit;transition:background .2s,transform .25s var(--spring)}
@@ -492,14 +518,40 @@
     </div>
   </div></div>
 
+  <!-- Play with many pipelines left: page 1, compile everything or the minimum; page 2 (everything), how much CPU. -->
   <div class="modal" id="warm"><div class="dlg">
-    <h3 data-en="Compile the pipelines first?">Compilar os pipelines antes?</h3>
+    <div class="page on" id="warmP1">
+    <h3 data-en="How should the game be prepared?">Como preparar o jogo?</h3>
     <p id="warmTxt"></p>
-    <div class="opt on" data-w="prep"><input type="radio" name="w" checked tabindex="-1"><div><b data-en="Compile everything, then play · recommended">Compilar tudo e depois jogar · recomendado</b><small id="warmPrepS"></small></div></div>
-    <div class="opt" data-w="play"><input type="radio" name="w" tabindex="-1"><div><b data-en="Play without compiling">Jogar sem compilar</b><small data-en="The game opens now and compiles each pipeline the first time it is needed: stalls of up to 10 s the first time in each area. You can compile everything later (Prepare).">O jogo abre agora e compila cada pipeline na primeira vez que precisar: travadas de até 10 s na primeira vez em cada área. Dá para compilar tudo depois (Preparar).</small></div></div>
+    <div class="opt on" data-w="prep"><input type="radio" name="w" checked tabindex="-1"><div><b><span data-en="Compile everything">Compilar tudo</span><span class="tag" data-en="recommended">recomendado</span></b><small id="warmPrepS"></small></div></div>
+    <div class="opt" data-w="min"><input type="radio" name="w" tabindex="-1"><div><b data-en="Compile the minimum · quicker">Compilar o mínimo · mais rápido</b><small data-en="Only what the game uses to start, with the preparation screen: a few minutes. New areas compile theirs the first time you get there and may stall a little. You can compile everything later.">Só o que o jogo usa para começar, com a tela de preparação: poucos minutos. As áreas novas compilam os seus na primeira visita e podem travar um pouco. Dá para compilar tudo depois.</small></div></div>
     <div class="note" id="warmNv" hidden></div>
     <label class="chk"><input type="checkbox" id="warmNoAsk"> <span data-en="Don't ask again">Não perguntar de novo</span></label>
-    <div class="acts"><button class="btn" onclick="closeModal('warm')" data-en="Cancel">Cancelar</button><button class="btn play sm" onclick="warmGo()" data-en="Continue">Continuar</button></div>
+    <div class="acts"><button class="btn sm" onclick="closeModal('warm')" data-en="Cancel">Cancelar</button><button class="btn play sm" onclick="warmGo()" data-en="Continue">Continuar</button></div>
+    </div>
+    <div class="page" id="warmP2" hidden>
+    <h3 data-en="How much of the CPU?">Quanto da CPU usar?</h3>
+    <p data-en="Compiling runs while you wait. More CPU finishes sooner; less leaves the PC free for other things.">A compilação roda enquanto você espera. Mais CPU termina antes; menos deixa o PC livre para outras coisas.</p>
+    <div class="cpu">
+      <div class="opt" data-cpu="low"><input type="radio" name="cpu" tabindex="-1"><span class="bars"><i class="lit"></i><i></i><i></i></span><b data-en="Low">Baixo</b><small id="cpuLowS"></small><span class="est" id="cpuLowE"></span></div>
+      <div class="opt on" data-cpu="medium"><input type="radio" name="cpu" checked tabindex="-1"><span class="bars"><i class="lit"></i><i class="lit"></i><i></i></span><b><span data-en="Medium">Médio</span><span class="tag" data-en="default">padrão</span></b><small id="cpuMedS"></small><span class="est" id="cpuMedE"></span></div>
+      <div class="opt" data-cpu="high"><input type="radio" name="cpu" tabindex="-1"><span class="bars"><i class="lit"></i><i class="lit"></i><i class="lit"></i></span><b data-en="High">Alto</b><small id="cpuHighS"></small><span class="est" id="cpuHighE"></span></div>
+    </div>
+    <div class="hint" data-en="Once only: if it is interrupted, it goes on where it stopped. The choice is kept for the next time.">Uma vez só: se for interrompida, continua de onde parou. A escolha fica guardada para a próxima vez.</div>
+    <div class="acts"><button class="btn sm" onclick="warmPage(1)" data-en="Back">Voltar</button><button class="btn play sm" onclick="warmAll()" data-en="Compile and play">Compilar e jogar</button></div>
+    </div>
+  </div></div>
+
+  <!-- Play on Series S with no DLSS or FSR: the picture is the game's 720p stretched to the screen. -->
+  <div class="modal" id="stretch"><div class="dlg">
+    <h3 data-en="No DLSS: the picture will be stretched">Sem DLSS, a imagem fica esticada</h3>
+    <p data-en="Without DLSS or FSR the game renders at the Series S resolution, 1280×720, and that picture is stretched to your screen: big pixels and a soft image, more so on 1440p and 4K monitors.">Sem DLSS ou FSR, o jogo renderiza na resolução do Series S, 1280×720, e essa imagem é esticada até a sua tela: pixels grandes e imagem borrada, principalmente em monitores 1440p e 4K.</p>
+    <div class="cmp">
+      <figure><canvas class="px" id="cmpLow" width="40" height="22"></canvas><figcaption><b data-en="Stretched">Esticada</b> · 720p</figcaption></figure>
+      <figure><canvas id="cmpHigh" width="480" height="270"></canvas><figcaption><b id="cmpHighT">DLSS</b> · <span data-en="your screen">sua tela</span></figcaption></figure>
+    </div>
+    <div class="note" id="stretchWhy"></div>
+    <div class="acts"><label class="chk"><input type="checkbox" id="stretchNoAsk"> <span data-en="Don't warn again">Não avisar de novo</span></label><span style="flex:1"></span><span id="stretchActs" style="display:contents"></span></div>
   </div></div>
 
   <div class="modal" id="saves"><div class="dlg">
@@ -533,6 +585,13 @@ Seu progresso não é apagado: fica guardado em save-backups (botão Ver backups
     <div class="acts"><button class="btn sm" onclick="closeModal('fresh')" data-en="Cancel">Cancelar</button><button class="btn sm danger" onclick="closeModal('fresh'); send('savefresh')" data-en="Start over">Começar do zero</button></div>
   </div></div>
 
+  <!-- Files earlier versions left that this one never reads (web.rs `leftovers`): offered once per start. -->
+  <div class="modal" id="leftovers"><div class="dlg">
+    <h3 data-en="Files from an older version">Arquivos de uma versão antiga</h3>
+    <p id="leftP"></p>
+    <div class="acts"><label class="chk"><input type="checkbox" id="leftNoAsk"> <span data-en="Don't warn again">Não avisar de novo</span></label><span style="flex:1"></span><button class="btn sm" onclick="leftKeep()" data-en="Not now">Agora não</button><button class="btn play sm" id="leftGo" onclick="leftClean()"></button></div>
+  </div></div>
+
   <div class="modal" id="alert"><div class="dlg">
     <h3 id="alertT"></h3><p id="alertP"></p>
     <div class="acts"><button class="btn play sm" onclick="closeModal('alert')">OK</button></div>
@@ -560,8 +619,9 @@ function leftInfo(){
   const done = sh.known - sh.left;
   return {done, left: sh.left, known: sh.known, pct: Math.floor(done * 100 / sh.known)};
 }
-// About 500 a minute: jaxe's pipelines as measured on 2026-12-02 (RTX 3080 Ti, 8 processes, the drawn ones first).
-function minutes(left){ return Math.max(1, Math.round(left / 500)); }
+// About 2,500 a minute with 8 processes: 88,676 pipelines in 34 min on 2026-12-03 (RTX 3080 Ti, 150 a
+// process; the 500 a minute of 2026-12-02 had 40 a process, each start costing about a second).
+function minutes(left){ return Math.max(1, Math.round(left / 2500)); }
 // Time left in a phase, from its rate so far (after 20 s of it).
 let RATE = null;
 function eta(m){
@@ -731,26 +791,113 @@ function renderMeter(){
 }
 
 function play(){
+  // First the picture: Series S stretched (no DLSS or FSR) is said before anything starts.
+  if (stretched() && !stretchOk()) return openStretch();
+  playGo();
+}
+function playGo(){
   const li = leftInfo();
   const skip = !!(S.cfg && S.cfg.skip_prepare);
-  // Many left (the first time too): compile them all first, or play without compiling.
+  // Many left (the first time too): compile them all (how much CPU on the next page) or the minimum.
   if (li && li.left >= 1000 && !S.noask && !skip) {
-    $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('pipelines para compilar. Sem eles, cada área nova compila os seus na hora.','pipelines left to compile. Without them each new area compiles its own on the spot.')}`;
-    $('warmPrepS').textContent = `~${minutes(li.left)} min ${L('uma vez · usa a CPU · se for interrompido, continua de onde parou','once · uses the CPU · if interrupted, it goes on where it stopped')}`;
+    $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('pipelines para compilar. O que não for compilado antes é compilado no jogo, na primeira vez que aparecer, e trava.','pipelines left to compile. What is not compiled before is compiled in the game, the first time it shows up, and stalls.')}`;
+    $('warmPrepS').textContent = `~${minutes(li.left)} min ${L('uma vez · sem travadas nas áreas novas · você escolhe quanto da CPU usar','once · no stalls in new areas · you pick how much of the CPU it takes')}`;
     const nv = nvNote(); $('warmNv').hidden = !nv; $('warmNv').innerHTML = nv;
     $('warmNoAsk').checked = false; pickOpt(document.querySelector('.opt[data-w=prep]'));
+    warmPage(1);
     $('warm').classList.add('on'); return;
   }
   if (S.firstRun && !skip) { FR = true; STEP = 0; renderFirst(); }
   send('play');
 }
+function warmPage(n){
+  $('warmP1').hidden = n !== 1; $('warmP2').hidden = n !== 2;
+  $('warmP1').classList.toggle('on', n === 1); $('warmP2').classList.toggle('on', n === 2);
+  if (n === 2) renderCpu();
+}
 function warmGo(){
-  const w = document.querySelector('.opt.on').dataset.w;
+  const w = document.querySelector('#warmP1 .opt.on').dataset.w;
   if ($('warmNoAsk').checked) send('ask|0');
+  // Everything: the second page asks how much CPU; the minimum starts now (at the CPU picked before).
+  if (w === 'prep') return warmPage(2);
   closeModal('warm');
-  // Compile everything, then play; or play now with the pipelines made in the game.
-  if (w === 'prep') { if (S.firstRun) { FR = true; STEP = 0; renderFirst(); } send('prepplay'); }
-  else send('playnow');
+  if (S.firstRun) { FR = true; STEP = 0; renderFirst(); }
+  send('playmin|' + cpuPicked());
+}
+function warmAll(){
+  const cpu = document.querySelector('#warmP2 .opt.on').dataset.cpu;
+  closeModal('warm');
+  if (S.firstRun) { FR = true; STEP = 0; renderFirst(); }
+  send('prepplay|' + cpu);
+}
+function cpuPicked(){ const c = S && S.cfg && S.cfg.prepare_cpu; return /^(low|medium|high)$/.test(c) ? c : 'medium'; }
+// The three CPU choices as the launcher runs them (work::prepare_jobs): a quarter of the threads at idle
+// priority, half, or all but two; the time from the medium estimate by the processes each runs.
+function renderCpu(){
+  const t = (S && S.pc && S.pc.threads) || 8, li = leftInfo(), left = li ? li.left : 0;
+  const jobs = {low: Math.max(2, Math.floor(t / 4)), medium: Math.max(2, Math.floor(t / 2)), high: Math.max(2, t - 2)};
+  const est = c => left ? `~${Math.max(1, Math.round(minutes(left) * jobs.medium / jobs[c]))} min` : '';
+  const pct = c => Math.round(jobs[c] * 100 / t);
+  $('cpuLowS').textContent = L(`~${pct('low')}% da CPU · o PC fica livre para outras coisas`, `~${pct('low')}% of the CPU · the PC stays free for other things`);
+  $('cpuMedS').textContent = L(`~${pct('medium')}% da CPU · dá para usar o PC com calma`, `~${pct('medium')}% of the CPU · the PC is still usable`);
+  $('cpuHighS').textContent = L(`~${pct('high')}% da CPU · o PC fica lento até terminar`, `~${pct('high')}% of the CPU · the PC is slow until it ends`);
+  $('cpuLowE').textContent = est('low'); $('cpuMedE').textContent = est('medium'); $('cpuHighE').textContent = est('high');
+  pickOpt(document.querySelector(`#warmP2 .opt[data-cpu=${cpuPicked()}]`));
+}
+// The picture stretched: Series S with the game's own upscaler (no DLSS or FSR running) below 1080p.
+function stretched(){ return !!(S && S.cfg && !S.cfg.series_x && S.cfg.upscaler === 'game' && S.cfg.picture !== 'native'); }
+function stretchOk(){ try { return localStorage.getItem('opti-stretch-ok') === '1'; } catch (e) { return false; } }
+// A download asked for from the warning: once its files are there, that upscaler is picked.
+let WANT_UP = null;
+function nvidiaCard(){ return !!(S && (S.nvidia || /nvidia|geforce|rtx/i.test((S.pc && S.pc.gpu) || ''))); }
+function openStretch(){
+  const nv = nvidiaCard(), dlssOk = nv && S.dlssBuilt;
+  const acts = [`<button class="btn sm" onclick="stretchGo()">${L('Jogar assim mesmo','Play anyway')}</button>`];
+  let why;
+  if (dlssOk && S.dlss) {
+    why = L('<b>Sua placa NVIDIA já tem a DLSS aqui.</b> Com ela o jogo renderiza nos 720p e a DLSS reconstrói a imagem na resolução da sua tela.', '<b>Your NVIDIA card already has DLSS here.</b> With it the game renders at 720p and DLSS rebuilds the picture at your screen\'s resolution.');
+    acts.push(`<button class="btn play sm" onclick="stretchUse('dlss')">${L('Usar DLSS e jogar','Use DLSS and play')}</button>`);
+  } else if (dlssOk) {
+    why = L('<b>Sua placa NVIDIA pode usar DLSS.</b> Os arquivos dela (~70 MB) vêm do GitHub da própria NVIDIA e ficam ao lado do launcher. Depois de baixar, aperte Jogar de novo.', '<b>Your NVIDIA card can use DLSS.</b> Its files (~70 MB) come from NVIDIA\'s own GitHub and stay beside the launcher. Once fetched, press Play again.');
+    acts.push(`<button class="btn play sm" onclick="stretchFetch('dlss')">${L('Baixar a DLSS','Fetch DLSS')}</button>`);
+  } else if (S.fsr) {
+    why = L('<b>O FSR 3 da AMD já está aqui</b> e funciona em qualquer placa: o jogo renderiza nos 720p e o FSR reconstrói a imagem na resolução da sua tela.', '<b>AMD\'s FSR 3 is already here</b> and works on any card: the game renders at 720p and FSR rebuilds the picture at your screen\'s resolution.');
+    acts.push(`<button class="btn play sm" onclick="stretchUse('fsr')">${L('Usar FSR 3 e jogar','Use FSR 3 and play')}</button>`);
+  } else {
+    why = L('<b>O FSR 3 da AMD funciona em qualquer placa.</b> Os arquivos dele vêm do GitHub da AMD e ficam ao lado do launcher. Depois de baixar, aperte Jogar de novo.', '<b>AMD\'s FSR 3 works on any card.</b> Its files come from AMD\'s GitHub and stay beside the launcher. Once fetched, press Play again.');
+    acts.push(`<button class="btn play sm" onclick="stretchFetch('fsr')">${L('Baixar o FSR 3','Fetch FSR 3')}</button>`);
+  }
+  $('cmpHighT').textContent = dlssOk ? 'DLSS' : 'FSR 3';
+  $('stretchWhy').innerHTML = why;
+  $('stretchActs').innerHTML = acts.join('');
+  $('stretchNoAsk').checked = false;
+  $('stretch').classList.add('on');
+  drawCmp();
+}
+function stretchKeep(){ if ($('stretchNoAsk').checked) { try { localStorage.setItem('opti-stretch-ok', '1'); } catch (e) {} } closeModal('stretch'); }
+function stretchGo(){ stretchKeep(); playGo(); }
+function stretchUse(up){ stretchKeep(); set('upscaler', up); S.cfg.upscaler = up; playGo(); }
+function stretchFetch(up){ closeModal('stretch'); WANT_UP = up; send(up === 'dlss' ? 'nvidia' : 'amd'); }
+// The comparison: one small evening scene, drawn at 40x22 (shown blown up, pixelated) and sharp.
+function drawCmp(){
+  for (const id of ['cmpLow', 'cmpHigh']) {
+    const c = $(id), x = c.getContext('2d'), w = c.width, h = c.height;
+    const sky = x.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, '#3b1d6e'); sky.addColorStop(.45, '#c3489a'); sky.addColorStop(.75, '#ff8a5c'); sky.addColorStop(1, '#ffc46b');
+    x.fillStyle = sky; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#ffe3a1'; x.beginPath(); x.arc(w * .68, h * .62, h * .2, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#2b1747';
+    const towers = [[.04,.42,.07],[.12,.3,.06],[.19,.5,.08],[.28,.22,.05],[.34,.46,.07],[.43,.36,.06],[.5,.55,.05],[.82,.4,.06],[.89,.28,.07],[.96,.48,.05]];
+    for (const [l, t, wd] of towers) x.fillRect(l * w, t * h + h * .25, wd * w, h);
+    // A palm: its trunk and five leaves.
+    x.strokeStyle = '#2b1747'; x.lineCap = 'round'; x.lineWidth = Math.max(1, w * .012);
+    x.beginPath(); x.moveTo(w * .6, h); x.quadraticCurveTo(w * .62, h * .7, w * .58, h * .42); x.stroke();
+    x.lineWidth = Math.max(1, w * .009);
+    for (const [dx, dy] of [[-.09,.08],[-.06,-.04],[.02,-.07],[.08,-.01],[.09,.09]]) {
+      x.beginPath(); x.moveTo(w * .58, h * .42); x.quadraticCurveTo(w * (.58 + dx * .6), h * (.42 + dy - .06), w * (.58 + dx), h * (.42 + dy)); x.stroke();
+    }
+    x.fillStyle = '#1d1030'; x.fillRect(0, h * .9, w, h * .1);
+  }
 }
 const WIN_ICONS = {
   full: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
@@ -788,7 +935,8 @@ function renderFirst(){
   $('steps').innerHTML = STEPS.map(([pt, en], i) =>
     `<span class="d ${i < done ? 'ok' : i === done ? 'now' : ''}" title="${L(pt, en)}"></span>`).join('');
 }
-function pickOpt(el){ document.querySelectorAll('.opt').forEach(o => o.classList.remove('on')); el.classList.add('on'); el.querySelector('input').checked = true; }
+// One choice per group (a dialog page, the CPU row): the others of its own group go off.
+function pickOpt(el){ if (!el) return; el.parentElement.querySelectorAll(':scope > .opt').forEach(o => o.classList.remove('on')); el.classList.add('on'); el.querySelector('input').checked = true; }
 document.querySelectorAll('.opt').forEach(o => o.onclick = () => pickOpt(o));
 $('mode').querySelectorAll('button').forEach(b => b.onclick = () => set('series_x', b.dataset.v));
 // The keys, as the engine maps them (crates/victory-hle/src/modules/gameinput.rs).
@@ -824,8 +972,8 @@ function size(b){ return b == null ? '…' : b < 1073741824 ? Math.round(b / 104
 function openClean(){ $('cleanNv').checked = false; renderClean(); $('clean').classList.add('on'); send('cacheinfo'); }
 function renderClean(){
   $('cleanP').textContent = L(
-    `Apaga ${size(CI && CI.cache)} do cache do opti vicity: shaders traduzidos, pipelines preparados e o cache que o driver da placa fez só para ele (a lista do que o jogo cria fica, para o Preparar shaders). Na próxima vez que jogar, tudo é carregado do zero (a primeira sessão fica lenta e com travadas, como da primeira vez). O save não é tocado.`,
-    `Deletes ${size(CI && CI.cache)} of opti vicity's cache: translated shaders, prepared pipelines and the cache the graphics driver made for it alone (the list of what the game creates stays, for Prepare shaders). The next time you play, everything loads from scratch (the first session is slow and stalls, as the first time). The save is not touched.`);
+    `Apaga ${size(CI && CI.cache)} do cache do opti vicity: shaders traduzidos, pipelines preparados e o cache que o driver da placa fez só para ele (a lista do que o jogo cria e a dos samplers ficam, para o Preparar shaders). Na próxima vez que jogar, tudo é carregado do zero (a primeira sessão fica lenta e com travadas, como da primeira vez). O save não é tocado.`,
+    `Deletes ${size(CI && CI.cache)} of opti vicity's cache: translated shaders, prepared pipelines and the cache the graphics driver made for it alone (the lists of what the game creates and of its samplers stay, for Prepare shaders). The next time you play, everything loads from scratch (the first session is slow and stalls, as the first time). The save is not touched.`);
   const nv = S && S.nvidia && !(CI && CI.nvidia === null);
   $('cleanNvRow').hidden = !nv;
   $('cleanNvT').textContent = L(`Também o cache de shaders da NVIDIA (${size(CI && CI.nvidia)}). Vale para todos os jogos: eles recompilam os shaders na próxima vez.`,
@@ -893,6 +1041,27 @@ function renderSaves(m){
     : L('Ou arraste o arquivo para a janela · o save atual vai para save-backups antes','Or drop the file on the window · the current save goes to save-backups first');
 }
 function closeModal(id){ $(id).classList.remove('on'); }
+// Old versions' files (web.rs `leftovers`): offered when there are at least 200 MB of them, not
+// while the game runs or shaders are prepared, not over another dialog, and not again once the
+// player ticked "Don't warn again" (kept in this window's storage, as the stretch warning's).
+const LEFT_MIN = 200 * 1048576;
+function showLeftovers(bytes){
+  let off = false;
+  try { off = localStorage.getItem('opti-leftovers-ok') === '1'; } catch (e) {}
+  if (off || !(bytes >= LEFT_MIN)) { closeModal('leftovers'); return; }
+  if ((S && S.busy !== 'idle') || document.querySelector('.modal.on')) return;
+  $('leftP').textContent = L(
+    `Encontramos ${gb(bytes)} de arquivos de versões anteriores do opti vicity, como o cache do motor antigo. Esta versão não usa nada disso.\n\nLimpar libera esse espaço no disco. Seus saves e os shaders preparados desta versão não são tocados.`,
+    `We found ${gb(bytes)} of files from earlier versions of opti vicity, such as the old engine's cache. This version uses none of it.\n\nCleaning frees that disk space. Your saves and this version's prepared shaders are not touched.`);
+  $('leftGo').textContent = L(`Limpar ${gb(bytes)}`, `Clean ${gb(bytes)}`);
+  $('leftNoAsk').checked = false;
+  $('leftovers').classList.add('on');
+}
+function leftKeep(){
+  if ($('leftNoAsk').checked) { try { localStorage.setItem('opti-leftovers-ok', '1'); } catch (e) {} }
+  closeModal('leftovers');
+}
+function leftClean(){ closeModal('leftovers'); send('leftoversclear'); }
 function showSec(s){
   if (s === 'c') { $('keysSetGame').innerHTML = keyRows(KEYS_GAME); $('keysSetOpti').innerHTML = keyRows(KEYS_OPTI); }
   document.querySelectorAll('.nav button[data-s]').forEach(x => x.classList.toggle('on', x.dataset.s === s));
@@ -904,7 +1073,7 @@ document.querySelectorAll('.sw[data-set]').forEach(b => b.onclick = () => set(b.
 document.querySelectorAll('select[data-set]').forEach(s => s.onchange = () => set(s.dataset.set, s.value));
 addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    const open = ['alert', 'clean', 'fresh', 'warm', 'saves'].find(id => $(id).classList.contains('on'));
+    const open = ['alert', 'clean', 'fresh', 'warm', 'saves', 'leftovers'].find(id => $(id).classList.contains('on'));
     if (open) closeModal(open); else { closeSheet(); toggleControls(false); toggleAbout(false); }
   }
   if (e.key === 'F5' || (e.ctrlKey && 'rpf'.includes(e.key.toLowerCase()))) e.preventDefault();
@@ -920,7 +1089,12 @@ addEventListener('mousedown', e => {
 });
 
 function onMessage(m){
-  if (m.t === 'state') { S = m; render(); }
+  if (m.t === 'state') {
+    S = m;
+    // The files the stretched-picture warning fetched are here: that upscaler is picked.
+    if (WANT_UP && S[WANT_UP]) { set('upscaler', WANT_UP); WANT_UP = null; }
+    render();
+  }
   else if (m.t === 'ram') { R = m; renderRam(); }
   else if (m.t === 'phase') { W = {text: m.text, indet: true}; stepFrom(m.text); renderMeter(); renderFirst(); }
   else if (m.t === 'progress') {
@@ -934,6 +1108,7 @@ function onMessage(m){
   else if (m.t === 'license') { const p = $('licText'); if (p) p.textContent = m.text; }
   else if (m.t === 'video' && BGV && !BGV.getAttribute('src')) { BGV.src = m.src; BGV.play().catch(() => {}); }
   else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
+  else if (m.t === 'leftovers') showLeftovers(m.bytes);
   else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
 }
 let PENDING = null, PTIMER = 0;
@@ -989,11 +1164,12 @@ addEventListener('drop', e => {
 // Opened outside the launcher (a browser): a made-up state, to see the page.
 function demo(cmd){
   if (cmd === 'cacheinfo') return onMessage({t:'cacheinfo', cache: 3.4*1073741824, nvidia: 9.2*1073741824});
+  if (cmd === 'leftoversclear') { onMessage({t:'alert', title:L('Arquivos antigos apagados','Old files deleted'), text:'(demo) 9.0 GB'}); return onMessage({t:'leftovers', bytes:0}); }
   if (cmd === 'saves') return onMessage({t:'saves', ok:true, folder:'%LOCALAPPDATA%\\opti-vicity\\data\\7952987A\\saves\\0009000000000001\\00000000-0000-0000-0000-00007952987a', last:Date.now()-3600e3, waiting:true, importing:false});
-  if (cmd === 'play' || cmd === 'prepare') return demoRun();
+  if (/^(play|prepare|prepplay|playmin)(\||$)/.test(cmd)) return demoRun();
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
-    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', world_detail:'performance', picture:'720', ray_tracing:'off', reflex:true, motion_blur:false, windowed:false},
+    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:/stretch/.test(location.hash) ? 'game' : 'fsr', render_scale:'quality', framegen:'amd', world_detail:'performance', picture:'720', ray_tracing:'off', reflex:true, motion_blur:false, windowed:false, prepare_cpu:'medium'}, dlssBuilt:true,
     dlss:false, fsr:true, shaders:{known:83612, left:80500}, counting:false, firstSession:false, firstRun:/first/.test(location.hash), preload:{bytes:1.6*1073741824, own:true}, noask:false, nvidia:true, dxcache: 9.2*1073741824,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
   onMessage({t:'ram', total:32*1073741824, avail:21*1073741824, wanted:20*1073741824, warn:false, top:[]});
@@ -1002,6 +1178,11 @@ function demo(cmd){
   if (/settings/.test(location.hash)) openSheet(/sh/.test(location.hash) ? 'sh' : 'g');
   if (/controls/.test(location.hash)) toggleControls(true);
   if (/about/.test(location.hash)) toggleAbout(true);
+  // (#leftovers: the notice about old versions' files.)
+  if (/leftovers/.test(location.hash)) setTimeout(() => onMessage({t:'leftovers', bytes: 9.04*1073741824}), 300);
+  // (#stretch: the stretched-picture warning; #warm, #cpu: the Play dialog, its first or second page.)
+  if (/stretch/.test(location.hash)) setTimeout(play, 300);
+  if (/warm|cpu/.test(location.hash)) setTimeout(() => { playGo(); if (/cpu/.test(location.hash)) warmPage(2); }, 300);
 }
 // The demo's first run, sped up: the phases and progress the launcher sends.
 function demoRun(){

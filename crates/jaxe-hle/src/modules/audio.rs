@@ -931,7 +931,297 @@ pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     S_OK
 }
 
+
+/// The first-load session (`JAXE_PRIME=1`) silences the title once it has
+/// taken over (the world is drawn, `jaxe_gpu::prime::blocking`), without
+/// changing how it runs: the title mixes and hands its sound over as always,
+/// at the same pace. What is muted is this process's own audio session, on
+/// every output device, as the volume mixer would: whatever way the title
+/// reaches the device (WASAPI, XAudio2, spatial sound), its streams are in
+/// that session. (Marking the render client's buffers as silence did not
+/// reach the title's streams.)
+///
+/// Windows keeps a program's mute across runs, so it is taken off again
+/// before the session ends the process (`jaxe_gpu::prime::at_end`); and in
+/// case the process ended some other way (closed, crashed), a file in the
+/// temporary folder says so, and the next run of the engine, whichever it
+/// is, takes the mute off first. Sessions the player had muted are left
+/// muted.
+#[cfg(windows)]
+mod silence {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    type Hresult = i32;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    const CLSID_MM_DEVICE_ENUMERATOR: Guid =
+        Guid(0xBCDE_0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
+    const IID_IMM_DEVICE_ENUMERATOR: Guid =
+        Guid(0xA956_64D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
+    const IID_IAUDIO_SESSION_MANAGER2: Guid =
+        Guid(0x77AA_99A0, 0x1BD6, 0x484F, [0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F]);
+    const IID_IAUDIO_SESSION_CONTROL2: Guid =
+        Guid(0xBFB7_FF88, 0x7239, 0x4FC9, [0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D]);
+    const IID_ISIMPLE_AUDIO_VOLUME: Guid =
+        Guid(0x87CE_5498, 0x68D6, 0x44E5, [0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8]);
+    const CLSCTX_ALL: u32 = 0x17;
+    /// `eRender`, `DEVICE_STATE_ACTIVE`.
+    const RENDER: i32 = 0;
+    const ACTIVE: u32 = 1;
+
+    /// The sessions muted here, to be unmuted at the end.
+    static MUTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    /// The session ended (its sound put back on): nothing is muted any more.
+    static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Says that this engine muted its session and may not have unmuted it.
+    fn marker() -> PathBuf {
+        std::env::temp_dir().join("opti-prime-muted.txt")
+    }
+
+    /// Method `index` of the COM object `this`.
+    ///
+    /// # Safety
+    /// `this` is a live COM object whose table has that method with type `F`.
+    unsafe fn method<F: Copy>(this: *mut c_void, index: usize) -> F {
+        // SAFETY: as the caller promises.
+        unsafe {
+            let table = *this.cast::<*const usize>();
+            std::mem::transmute_copy::<usize, F>(&*table.add(index))
+        }
+    }
+
+    /// # Safety
+    /// `this` is a live COM object or null.
+    unsafe fn release(this: *mut c_void) {
+        if !this.is_null() {
+            // SAFETY: `IUnknown::Release`, as the caller promises.
+            unsafe { method::<unsafe extern "system" fn(*mut c_void) -> u32>(this, 2)(this) };
+        }
+    }
+
+    /// This process's own session (`ISimpleAudioVolume`, held) on every
+    /// active output device. Called on a thread of ours.
+    fn sessions() -> Result<Vec<usize>, String> {
+        let find = |name: &str| crate::host::function("ole32.dll", name).ok_or(format!("no {name}"));
+        type Init = unsafe extern "system" fn(*const c_void, u32) -> Hresult;
+        type Create = unsafe extern "system" fn(*const Guid, *mut c_void, u32, *const Guid, *mut *mut c_void) -> Hresult;
+        type Enum = unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void) -> Hresult;
+        type Count = unsafe extern "system" fn(*mut c_void, *mut u32) -> Hresult;
+        type Item = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> Hresult;
+        type Activate = unsafe extern "system" fn(*mut c_void, *const Guid, u32, *mut c_void, *mut *mut c_void) -> Hresult;
+        type Simple = unsafe extern "system" fn(*mut c_void, *const Guid, i32, *mut *mut c_void) -> Hresult;
+        type Sessions = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult;
+        type Query = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult;
+        type Pid = unsafe extern "system" fn(*mut c_void, *mut u32) -> Hresult;
+        let own = std::process::id();
+        let check = |hr: Hresult, what: &str| if hr < 0 { Err(format!("{what}: {hr:#010x}")) } else { Ok(()) };
+        // SAFETY: the host's COM functions by their documented types, on a
+        // thread of ours (multithreaded, never left); each object is
+        // released once after use, the volumes returned held.
+        unsafe {
+            let init: Init = std::mem::transmute::<usize, Init>(find("CoInitializeEx")?);
+            let create: Create = std::mem::transmute::<usize, Create>(find("CoCreateInstance")?);
+            init(std::ptr::null(), 0);
+            let mut enumerator = std::ptr::null_mut();
+            check(create(&CLSID_MM_DEVICE_ENUMERATOR, std::ptr::null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator), "device enumerator")?;
+            let mut devices = std::ptr::null_mut();
+            let hr = method::<Enum>(enumerator, 3)(enumerator, RENDER, ACTIVE, &mut devices);
+            release(enumerator);
+            check(hr, "output devices")?;
+            let mut count = 0;
+            let hr = method::<Count>(devices, 3)(devices, &mut count);
+            if hr < 0 {
+                release(devices);
+                return Err(format!("output devices: {hr:#010x}"));
+            }
+            let mut out = Vec::new();
+            for n in 0..count {
+                let mut device = std::ptr::null_mut();
+                if method::<Item>(devices, 4)(devices, n, &mut device) < 0 {
+                    continue;
+                }
+                let mut manager = std::ptr::null_mut();
+                let hr = method::<Activate>(device, 3)(device, &IID_IAUDIO_SESSION_MANAGER2, CLSCTX_ALL, std::ptr::null_mut(), &mut manager);
+                release(device);
+                if hr < 0 {
+                    continue;
+                }
+                // The process's default session: no GUID, not across processes.
+                let mut volume = std::ptr::null_mut();
+                let hr = method::<Simple>(manager, 4)(manager, std::ptr::null(), 0, &mut volume);
+                if hr >= 0 && !volume.is_null() {
+                    out.push(volume as usize);
+                }
+                // And every other session of this process (2026-12-03: the title's sound was heard
+                // over the black screen with the default one muted): `GetSessionEnumerator`.
+                let mut sessions = std::ptr::null_mut();
+                if method::<Sessions>(manager, 5)(manager, &mut sessions) >= 0 && !sessions.is_null() {
+                    let mut count = 0;
+                    if method::<Count>(sessions, 3)(sessions, &mut count) >= 0 {
+                        for n in 0..count {
+                            let mut control = std::ptr::null_mut();
+                            if method::<Item>(sessions, 4)(sessions, n, &mut control) < 0 || control.is_null() {
+                                continue;
+                            }
+                            let mut control2 = std::ptr::null_mut();
+                            let mut pid = 0u32;
+                            if method::<Query>(control, 0)(control, &IID_IAUDIO_SESSION_CONTROL2, &mut control2) >= 0
+                                && !control2.is_null()
+                            {
+                                let _ = method::<Pid>(control2, 14)(control2, &mut pid);
+                                release(control2);
+                            }
+                            if pid == own {
+                                let mut volume = std::ptr::null_mut();
+                                if method::<Query>(control, 0)(control, &IID_ISIMPLE_AUDIO_VOLUME, &mut volume) >= 0
+                                    && !volume.is_null()
+                                {
+                                    out.push(volume as usize);
+                                }
+                            }
+                            release(control);
+                        }
+                    }
+                    release(sessions);
+                }
+                release(manager);
+            }
+            release(devices);
+            Ok(out)
+        }
+    }
+
+    type SetMute = unsafe extern "system" fn(*mut c_void, i32, *const Guid) -> Hresult;
+    type GetMute = unsafe extern "system" fn(*mut c_void, *mut i32) -> Hresult;
+
+    /// Mutes the sessions not muted yet, and keeps those; `first`: the first time (told in the log
+    /// whatever it finds).
+    fn mute(first: bool) {
+        let all = match sessions() {
+            Ok(all) => all,
+            Err(e) => {
+                if first {
+                    tracing::warn!(error = %e, "first-load session: the title's sound cannot be silenced");
+                }
+                return;
+            }
+        };
+        let _ = std::fs::write(marker(), "the first-load session muted the engine's sound\n");
+        let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+        if ENDED.load(std::sync::atomic::Ordering::Relaxed) {
+            for volume in all {
+                // SAFETY: a held `ISimpleAudioVolume`, released once here.
+                unsafe { release(volume as *mut c_void) };
+            }
+            return;
+        }
+        let before = muted.len();
+        for volume in all {
+            let volume = volume as *mut c_void;
+            // SAFETY: a held `ISimpleAudioVolume` (`GetMute` 6, `SetMute` 5).
+            unsafe {
+                let mut was = 0;
+                let _ = method::<GetMute>(volume, 6)(volume, &mut was);
+                if was == 0 && method::<SetMute>(volume, 5)(volume, 1, std::ptr::null()) >= 0 {
+                    muted.push(volume as usize);
+                } else {
+                    release(volume);
+                }
+            }
+        }
+        if first || muted.len() > before {
+            tracing::info!(sessions = muted.len(), "first-load session: the title's sound is silenced from here on");
+        }
+    }
+
+    /// Unmutes what [`mute`] muted (at the session's end).
+    fn unmute_ours() {
+        let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+        ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        for volume in muted.drain(..) {
+            let volume = volume as *mut c_void;
+            // SAFETY: a held `ISimpleAudioVolume`, released once here.
+            unsafe {
+                let _ = method::<SetMute>(volume, 5)(volume, 0, std::ptr::null());
+                release(volume);
+            }
+        }
+        let _ = std::fs::remove_file(marker());
+    }
+
+    /// Unmutes this program's session everywhere (a session that ended
+    /// without [`unmute_ours`]).
+    fn unmute_left() {
+        match sessions() {
+            Ok(all) => {
+                for volume in all {
+                    let volume = volume as *mut c_void;
+                    // SAFETY: a held `ISimpleAudioVolume`, released once here.
+                    unsafe {
+                        let _ = method::<SetMute>(volume, 5)(volume, 0, std::ptr::null());
+                        release(volume);
+                    }
+                }
+                let _ = std::fs::remove_file(marker());
+                tracing::info!("the sound an earlier first-load session muted is back on");
+            }
+            Err(e) => tracing::warn!(error = %e, "the sound an earlier first-load session muted could not be put back on"),
+        }
+    }
+
+    /// The end of the session: on whichever thread ends it, so it runs a
+    /// thread of its own and waits for it a little.
+    fn at_end() {
+        let done = std::thread::Builder::new().name("opti-prime-unmute".into()).spawn(unmute_ours);
+        if let Ok(done) = done {
+            let _ = done.join();
+        }
+    }
+
+    /// Takes off a mute an earlier session left; with `JAXE_PRIME=1`,
+    /// mutes once the world is drawn. On a thread of its own.
+    pub(super) fn start() {
+        let prime = jaxe_gpu::prime::on();
+        let left = marker().exists();
+        if !prime && !left {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("opti-prime-silence".into()).spawn(move || {
+            if left {
+                unmute_left();
+            }
+            if !prime {
+                return;
+            }
+            jaxe_gpu::prime::at_end(at_end);
+            tracing::info!("first-load session: the title's sound will be silenced once the world is drawn");
+            while !jaxe_gpu::prime::blocking() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            // Again every second: a session the title opens later is silenced too.
+            mute(true);
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                mute(false);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "first-load session: the title's sound cannot be silenced");
+        }
+    }
+}
+
+
 pub(crate) fn module() -> HleModule {
+    // opti-vicity: the first-load session's silence (`JAXE_PRIME=1`), and a mute an earlier one left.
+    #[cfg(windows)]
+    silence::start();
     HleModule {
         name: "audio",
         dlls: &["acphal.dll"],

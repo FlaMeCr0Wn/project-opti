@@ -488,6 +488,10 @@ impl Places {
                 }
             }
         }
+        // opti-vicity: the first-load session goes on while samplers are still met.
+        if !lines.is_empty() {
+            crate::prime::sampler_learned();
+        }
         // (A process that only reads the list gives them their places all the same.)
         if lines.is_empty() || !self.writes {
             return;
@@ -1178,8 +1182,11 @@ pub(super) fn library_use(host: &crate::host::Host, samplers: &[D3D12_STATIC_SAM
     };
     // jaxe: a process that only reads the list keeps no library: the driver makes the pipeline,
     // and its own cache keeps it for the game ([`use_list`]).
+    // opti-vicity: it is named by its places all the same, the name the game looks it up by, so that
+    // its blob goes into the pack of prepared pipelines (`super::pack`): the driver's cache does not
+    // keep them all. Its samplers were made at the list's places, as the game makes them.
     if !places.writes {
-        return Use::Skip;
+        return Use::Placed(key);
     }
     match super::library::host_library() {
         Some(library) if places.same(&host.device, library) => Use::Placed(key),

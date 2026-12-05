@@ -17,6 +17,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// but the launcher's page and its background video keep theirs, so the
 /// window stays smooth while the shaders are made.
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+/// The low CPU choice (`Config::prepare_cpu` "low"): Windows gives the compiling processes only
+/// what no other program wants.
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
 
 pub enum Event {
     /// The current step, shown above the bar.
@@ -56,6 +59,9 @@ pub struct Plan {
     pub force_prepare: bool,
     /// Start the game afterwards.
     pub run: bool,
+    /// The dialog's "compile the minimum": only the pipelines earlier runs drew with (`warm --used`,
+    /// `early-pipelines.txt`), nothing marked done, so the next Play asks again.
+    pub minimal: bool,
 }
 
 /// Runs `plan` on a thread of its own; `post` delivers each event to the window.
@@ -73,19 +79,35 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         if first {
             crate::preload::seed_book(&plan.cache);
         }
-        // No black-screen first load with jaxe's engine (it has none): the
-        // pipelines are made from the book before the game, with the bar, and
-        // the game waits for any still missing (user, 2026-12-02: try without
-        // it first, and bring it back only if the map still stalls).
-        // The player chose to play unprepared (`skip_prepare`): no pipelines
-        // made ahead; the shaders are still translated, and nothing is marked
-        // done, so turning it off prepares as before.
+        // The player chose to play unprepared (`skip_prepare`): no black-screen
+        // load and no pipelines made ahead; the shaders are still translated, and
+        // nothing is marked done, so turning it off prepares as before.
         let skip = plan.cfg.skip_prepare && plan.run && !plan.force_prepare;
+        // The world loaded once behind a black screen ([`prime`]) before anything
+        // is compiled, while the list of static samplers (or the book) is not
+        // there yet: a pipeline compiled holds its samplers' places, which follow
+        // from that list, so pipelines compiled before the game wrote it are made
+        // again in the game (2026-12-03, after a clean: 1,856, 4 minutes at 1-2
+        // fps, the world half drawn). So the game first, then the compiling, then
+        // the game (user, 2026-12-03; it was the previous engine's order too).
+        if plan.run && !skip && needs_prime(&plan.cache) {
+            let ended = prime(&plan, &post);
+            if STOPPED.load(Ordering::Relaxed) {
+                post(Event::Failed(STOPPED_TEXT.into()));
+                return;
+            }
+            // The player closed it before the end: nothing more this time (the
+            // next Play loads the world again).
+            if let Primed::Closed(code) = ended {
+                post(Event::Exited(code, None));
+                return;
+            }
+        }
         // A session wrote pipelines never compiled (new areas, missions):
         // only those are compiled before the game starts (`warm` keeps what
         // it made, `warm-done.txt`), so they do not stall it either.
         let grown = !first && !crate::preload::book_prepared(&plan.cache);
-        if first || grown || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache, &plan.cfg) {
+        if first || grown || plan.force_prepare || plan.minimal || !settings::prepared(&plan.engine, &plan.cache, &plan.cfg) {
             match prepare(&plan, first, grown, skip, &post) {
                 Ok(none) => recorded_none = none,
                 Err(why) => {
@@ -132,13 +154,26 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
 /// (Neptune saw 16 at once run the driver out of memory).
 const RAM_PER_JOB: u64 = 3 << 29;
 
-/// How many processes a full Prepare compiles in: half the logical cores, as far as the free RAM goes,
-/// and two at least. Every core but two (eb09b0c, CPU at ~90%) froze some
-/// PCs: idle priority does not hold back the driver's compiler threads, the
-/// memory or the disk. (jaxe's own default is two thirds of the cores.)
-fn prepare_jobs(threads: usize, free_ram: u64) -> usize {
+/// How many processes a Prepare compiles in, by the CPU use the player picked
+/// (`Config::prepare_cpu`), as far as the free RAM goes, and two at least:
+/// - "low": a quarter of the logical cores, at idle priority (the PC stays free for other work);
+/// - "medium" (the default): half of them, below normal priority;
+/// - "high": every core but two (eb09b0c: CPU at ~90%; it froze some PCs, so it is a choice, not
+///   the default: idle priority does not hold back the driver's compiler threads, memory or disk).
+/// (jaxe's own default is two thirds of the cores.)
+fn prepare_jobs(threads: usize, free_ram: u64, cpu: &str) -> usize {
     let by_ram = usize::try_from(free_ram / RAM_PER_JOB).unwrap_or(usize::MAX);
-    (threads / 2).min(by_ram).max(2)
+    let by_cpu = match cpu {
+        "low" => threads / 4,
+        "high" => threads.saturating_sub(2),
+        _ => threads / 2,
+    };
+    by_cpu.min(by_ram).max(2)
+}
+
+/// The priority class of the compiling processes for that choice.
+fn prepare_priority(cpu: &str) -> u32 {
+    if cpu == "low" { IDLE_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS }
 }
 
 /// Shaders translated, then the pipelines the game was seen using compiled.
@@ -163,7 +198,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
         // normal priority, with no driver compiler or large memory behind it
         // (half, in background mode, took far longer).
         let jobs = (threads * 3 / 4).max(2).to_string();
-        ok &= step(plan, &[rpf.as_os_str(), "--jobs".as_ref(), jobs.as_ref()], "shaders", &log, post)?;
+        ok &= step(plan, &[rpf.as_os_str(), "--jobs".as_ref(), jobs.as_ref()], "shaders", BELOW_NORMAL_PRIORITY_CLASS, &log, post)?;
     }
     // Both halves of the book: the pipelines name their shaders by hash, and
     // without the shaders' file `warm` makes none and says nothing is wrong.
@@ -176,10 +211,17 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
         // before are not made again (`warm-done.txt`, by the translation), so
         // after the first time it takes seconds, and a stopped one goes on.
         let full = first || grown || plan.force_prepare && !plan.run;
-        let jobs = prepare_jobs(threads, crate::ram::sample().avail).to_string();
-        let args: Vec<&std::ffi::OsStr> = vec!["--jobs".as_ref(), jobs.as_ref()];
+        let cpu = plan.cfg.prepare_cpu.as_str();
+        let jobs = prepare_jobs(threads, crate::ram::sample().avail, cpu).to_string();
+        let mut args: Vec<&std::ffi::OsStr> = vec!["--jobs".as_ref(), jobs.as_ref()];
+        // The minimum: what earlier runs (the black-screen load among them) drew with.
+        if plan.minimal {
+            args.push("--used".as_ref());
+        }
         post(Event::Phase(
-            if first {
+            if plan.minimal {
+                t("Preparando o mínimo para começar", "Preparing the minimum to start")
+            } else if first {
                 t(
                     "Preparando todos os shaders",
                     "Preparing every shader",
@@ -196,7 +238,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
             }
             .into(),
         ));
-        ok &= step(plan, &args, "warm", &log, post)?;
+        ok &= step(plan, &args, "warm", prepare_priority(cpu), &log, post)?;
     }
     // A step the driver ended making a pipeline: that pipeline's programs
     // are left out from the next start on (the next preparation goes past it).
@@ -212,8 +254,9 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
         }
     }
     // Written only when everything is there: after a first session (nothing
-    // written down yet) the next start makes its pipelines ahead.
-    if ok && !recorded_none && !skip {
+    // written down yet) the next start makes its pipelines ahead. Not after the
+    // minimum: the next Play asks again.
+    if ok && !recorded_none && !skip && !plan.minimal {
         let _ = std::fs::write(
             settings::stamp_file(&plan.cache),
             settings::prepared_stamp(&plan.engine, &plan.cfg),
@@ -233,12 +276,13 @@ fn step(
     plan: &Plan,
     args: &[&std::ffi::OsStr],
     command: &str,
+    priority: u32,
     log: &std::fs::File,
     post: &impl Fn(Event),
 ) -> Result<bool, String> {
     let mut cmd = engine(plan);
     cmd.arg(command).args(args);
-    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    cmd.creation_flags(CREATE_NO_WINDOW | priority);
     cmd.stdout(Stdio::piped());
     cmd.stderr(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
     let mut child = cmd
@@ -344,6 +388,91 @@ fn progress(line: &str) -> Option<(u64, Option<u64>)> {
     let (done, rest) = line.split_once(" of ")?;
     let total = rest.split([',', ' ']).next()?;
     Some((done.trim().parse().ok()?, Some(total.parse().ok()?)))
+}
+
+/// The engine's exit code at the end of the first-load session
+/// (`jaxe_gpu::prime`): the world loaded and the session went quiet.
+const PRIME_DONE: i32 = 83;
+
+/// How the first-load session ended.
+enum Primed {
+    /// It loaded the world (or was skipped: nothing to load it with).
+    Done,
+    /// The player closed it first: its exit code.
+    Closed(Option<i32>),
+}
+
+/// Whether the world is to be loaded once behind the black screen before the
+/// compiling: the list of static samplers is not written yet (a new install, or a
+/// clean of the previous version, which took it), there is no book, or no pipeline
+/// library (a clean: the library holds the pipelines the game drew with, which the
+/// compiling puts there, and what the game checks its static samplers' places against;
+/// 2026-12-03, a clean then Compile all: no library, and 1,972 pipelines compiled in the game).
+fn needs_prime(cache: &Path) -> bool {
+    let pipelines = cache.join("pipelines");
+    let samplers = std::fs::read_to_string(pipelines.join("static-samplers.txt"))
+        .map_or(0, |s| s.lines().skip(1).filter(|l| !l.trim().is_empty()).count());
+    samplers == 0
+        || !pipelines.join("known-pipelines.bin").is_file()
+        || !pipelines.join("host-pipelines.bin").is_file()
+}
+
+/// The first-load session, before the compiling: the game is started once with
+/// `JAXE_PRIME=1`. The player passes the start screens and loads the game; from
+/// the world on, the engine takes over: a black screen with the progress over
+/// it, no sound, and the session ends itself ([`PRIME_DONE`]) once the world is
+/// loaded and no pipeline is being made. It writes the book, the list of static
+/// samplers and the pipelines it drew with, so what is compiled next is what the
+/// game will look up. It plays on a copy of the saves (`prime-data`): the
+/// player's own are never touched by it.
+fn prime(plan: &Plan, post: &impl Fn(Event)) -> Primed {
+    post(Event::Phase(
+        t(
+            "Carregando o mundo uma vez para preparar o jogo · entre no jogo",
+            "Loading the world once to prepare the game · enter the game",
+        )
+        .into(),
+    ));
+    post(Event::Progress { done: 0, total: 0 });
+    let saves = crate::saves::Saves::for_game(&plan.game);
+    let data = settings::local_dir().join("prime-data");
+    if let Err(why) = saves.adopt().and_then(|_| saves.copy_into(&data)) {
+        post(Event::Phase(format!("{} {why}", t("Primeira carregada pulada:", "First load skipped:"))));
+        return Primed::Done;
+    }
+    let log_path = settings::logs_dir().join("prime.log");
+    let mut cmd = engine(plan);
+    cmd.env("JAXE_PRIME", "1")
+        .env("JAXE_DATA_DIR", &data)
+        .arg("run")
+        .arg(plan.game.join(settings::TITLE_EXE))
+        .arg("--execute")
+        .args(["--console", if plan.cfg.series_x { "series-x" } else { "series-s" }]);
+    match std::fs::File::create(&log_path) {
+        Ok(log) => {
+            cmd.stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
+            cmd.stderr(Stdio::from(log));
+        }
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            post(Event::Phase(format!("{} {e}", t("Primeira carregada pulada:", "First load skipped:"))));
+            return Primed::Done;
+        }
+    };
+    // Stop ends it as it ends a preparing step.
+    STEP_PID.store(child.id(), Ordering::Relaxed);
+    let code = child.wait().ok().and_then(|s| s.code());
+    STEP_PID.store(0, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&data);
+    if STOPPED.load(Ordering::Relaxed) || code == Some(PRIME_DONE) {
+        return Primed::Done;
+    }
+    Primed::Closed(code)
 }
 
 fn run(plan: &Plan, post: &impl Fn(Event)) {
@@ -467,6 +596,23 @@ pub fn logs_folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_black_screen_comes_after_a_clean_too() {
+        let cache = std::env::temp_dir().join(format!("opti-prime-test-{}", std::process::id()));
+        let pipelines = cache.join("pipelines");
+        std::fs::create_dir_all(&pipelines).unwrap();
+        // A new install: nothing.
+        assert!(super::needs_prime(&cache));
+        // After a clean: the book and the samplers list kept, no library.
+        std::fs::write(pipelines.join("known-pipelines.bin"), b"x").unwrap();
+        std::fs::write(pipelines.join("static-samplers.txt"), "head\nsampler\n").unwrap();
+        assert!(super::needs_prime(&cache));
+        // After a first load: the library too.
+        std::fs::write(pipelines.join("host-pipelines.bin"), b"x").unwrap();
+        assert!(!super::needs_prime(&cache));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     #[test]
     fn application_control_refusals_are_seen() {
         let line = "Error: LoadLibraryExW(C:\\x\\victory-image-b99f876b74d4a77f.dll) failed: Uma política de \
@@ -729,16 +875,23 @@ mod nvidia_tests {
     use super::*;
 
     #[test]
-    fn prepare_takes_half_the_cores_as_far_as_the_ram_goes() {
+    fn prepare_takes_the_cores_the_cpu_choice_gives_as_far_as_the_ram_goes() {
         const GB: u64 = 1 << 30;
-        // 16 threads, 22 GB free: 8.
-        assert_eq!(prepare_jobs(16, 22 * GB), 8);
-        assert_eq!(prepare_jobs(8, 22 * GB), 4);
+        // Medium: half. 16 threads, 22 GB free: 8.
+        assert_eq!(prepare_jobs(16, 22 * GB, "medium"), 8);
+        assert_eq!(prepare_jobs(8, 22 * GB, "medium"), 4);
         // 16 threads, 6 GB free: 4.
-        assert_eq!(prepare_jobs(16, 6 * GB), 4);
+        assert_eq!(prepare_jobs(16, 6 * GB, "medium"), 4);
         // Little of either: two all the same.
-        assert_eq!(prepare_jobs(4, GB), 2);
-        assert_eq!(prepare_jobs(2, 64 * GB), 2);
+        assert_eq!(prepare_jobs(4, GB, "medium"), 2);
+        assert_eq!(prepare_jobs(2, 64 * GB, "medium"), 2);
+        // Low: a quarter, at idle priority; high: all but two.
+        assert_eq!(prepare_jobs(16, 22 * GB, "low"), 4);
+        assert_eq!(prepare_jobs(16, 22 * GB, "high"), 14);
+        assert_eq!(prepare_jobs(16, 6 * GB, "high"), 4);
+        assert_eq!(prepare_jobs(4, 22 * GB, "low"), 2);
+        assert_eq!(prepare_priority("low"), IDLE_PRIORITY_CLASS);
+        assert_eq!(prepare_priority("medium"), BELOW_NORMAL_PRIORITY_CLASS);
     }
 
     #[test]

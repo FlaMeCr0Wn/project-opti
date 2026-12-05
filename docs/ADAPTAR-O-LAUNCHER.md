@@ -70,7 +70,8 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
 
 Para ver a página sem compilar: sirva a pasta `ui` (por exemplo `python -m http.server`) e abra no
 navegador. Fora do launcher ela entra num **modo demo** com um PC inventado. Atalhos na URL:
-`#first` (primeira vez), `#first-run` (roda a primeira vez acelerada), `#settings`, `#settings-sh`
+`#first` (primeira vez), `#first-run` (roda a primeira vez acelerada), `#stretch` (aviso da imagem
+esticada), `#warm` e `#cpu` (as duas páginas da pergunta do Jogar), `#settings`, `#settings-sh`
 (aba Shaders), `#controls`. Para ver o fundo e o título, troque `{{BG}}`/`{{TITLE}}` numa cópia.
 
 Toda mensagem nova do Rust para a página passa por `send()` em `web.rs`; o JS trata em `onMessage()`.

@@ -24,20 +24,25 @@ FSR 3), água certa, registros indiretos (x, 1, 1), places dos samplers fixos, c
 BC7, picked writes, XMemFreeDefault, CBV nula, 59 a 60 fps, motion blur fora, espera de pipeline limitada.
 
 Ordem para portar:
-1. **Travadas no mapa: o pacote de pipelines.** Por padrão ele compila todos os ~84 mil, mas no cache
-   do driver, que descarta parte; só os já desenhados vão para a biblioteca dele. As notas dele contam
-   1.100-2.300 compilações no jogo depois de um pré-compilar. O nosso pacote guarda os blobs e passa
-   como `CachedPSO`. Isso toca `pipeline/pack.rs` (novo), `library.rs::pipeline`, `pipeline/host.rs`
-   (`CachedPSO`), `known.rs::merge_pack` e `apps/jaxe/src/warm.rs`. Depois, a sessão de primeira carga (prime).
+1. **Travadas no mapa: o pacote de pipelines.** Portado em 03/12, falta medir no jogo. O jaxe compila
+   os ~84 mil só para o cache do driver, que descarta parte (fica ~2 GB); só os já desenhados vão para a
+   biblioteca dele. Agora cada processo do warm grava o blob do driver (`GetCachedBlob`) num pedaço em
+   `pipelines\pack-parts`, o warm junta tudo em `pipeline-pack.bin` (+ `.idx`, `.id`), e o jogo, quando
+   a biblioteca não carrega um pipeline, faz pelo blob (`CachedPSO`) antes de compilar. Os de samplers
+   fixos entram pelo nome com os places (`places::library_use` devolve `Placed` também no processo do
+   warm). A marca do warm ganhou `+pack`, então quem já preparou prepara uma vez de novo. Desligar:
+   `JAXE_PIPELINE_PACK=0`. Arquivos: `pipeline/pack.rs`, `library.rs::pipeline`, `pipeline/host.rs`
+   (`cached_pso`, `stream_with_blob`), `places.rs`, `known.rs::merge_pack`, `apps/jaxe/src/warm.rs`.
+   Medir: um Preparo inteiro (tamanho do pacote), depois o mesmo trajeto e `from_pack` no log, contra
+   as compilações no jogo de antes. A sessão de primeira carga (prime) também foi feita; falta testar.
 2. **O que o usuário vê:**
    - o upscaler FSR 3.1 da AMD no PC, como terceiro caminho em `list.rs upscale_now`;
    - o caminho AMD (raios de sonda desligados, correção do getDimensions);
    - o exe único com o nosso launcher, a nossa janela e os nossos nomes (ligado em 03/12: o motor do
      jaxe roda de dentro do `opti-vicity.exe`);
-   - a DLSS na release: o `dlss` do jaxe liga a biblioteca da NVIDIA (`nvsdk_ngx_d.lib`), então só vale
-     em build próprio (`scripts\build-launcher.ps1 -DlssSdk ...`). O jaxe resolve compilando o motor no
-     PC de quem baixa. Para a release: a DLSS pelo Streamline (`sl.dlss`, carregado em tempo de
-     execução, como o nosso motor antigo fazia), ao lado da geração de quadros que o jaxe já faz por ele;
+   - a DLSS na release: feito em 03/12 como o jaxe faz, o exe sai com o `dlss` ligado
+     (`scripts\build-launcher.ps1 -Share -DlssSdk ...`) e as DLLs da NVIDIA nunca vão junto: o botão do
+     launcher baixa;
    - as opções do launcher do jaxe: World detail (`JAXE_LOD_SCALE`), Window (janela, sem borda, tela
      cheia), e as da versão AMD (Quality, Resolution, Frame rate, Performance mode, Ultrawide, FSR 4);
    - o aviso do launcher do jaxe ao escolher DLSS sem os arquivos dela: uma janela "os arquivos da DLSS

@@ -575,7 +575,11 @@ impl Menu {
         let pressed = std::mem::take(&mut *keys().lock().unwrap_or_else(|e| e.into_inner()));
         // upstream: `JAXE_SETTINGS_MENU=0` leaves F1 to the title (no settings menu).
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if pressed.is_empty() || *OFF.get_or_init(|| std::env::var_os("JAXE_SETTINGS_MENU").is_some_and(|v| v == "0")) {
+        // opti-vicity: nor in the first-load session (`JAXE_PRIME=1`): F1 does not open it over its black screen.
+        if pressed.is_empty()
+            || *OFF.get_or_init(|| std::env::var_os("JAXE_SETTINGS_MENU").is_some_and(|v| v == "0"))
+            || crate::prime::on()
+        {
             return;
         }
         let total = ITEMS.len() + ACTIONS.len();

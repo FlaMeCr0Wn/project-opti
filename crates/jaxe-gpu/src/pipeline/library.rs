@@ -81,6 +81,31 @@ std::thread_local! {
     static LAST_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+std::thread_local! {
+    /// opti-vicity: set while a worker makes a pipeline ahead of any draw (`super::make`'s ahead
+    /// list): from the library or the pack only, never compiled, and not stored in the library (which
+    /// stays the pipelines drawn with). And whether such a make found neither.
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AHEAD_MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// opti-vicity: this thread's next makes are ahead ones ([`AHEAD`]) or not; turning it off returns
+/// whether one of them found the pipeline in neither the library nor the pack.
+pub(crate) fn making_ahead(on: bool) -> bool {
+    AHEAD.with(|a| a.set(on));
+    AHEAD_MISSED.with(|m| m.replace(false))
+}
+
+fn ahead() -> bool {
+    AHEAD.with(std::cell::Cell::get)
+}
+
+/// What an ahead make returns where it would compile.
+fn ahead_missed() -> windows::core::Error {
+    AHEAD_MISSED.with(|m| m.set(true));
+    windows::core::Error::from(windows::Win32::Foundation::E_ABORT)
+}
+
 /// jaxe: [`LAST_KEPT`], which goes back to false.
 pub(crate) fn take_last_kept() -> bool {
     LAST_KEPT.with(|kept| kept.replace(false))
@@ -111,7 +136,7 @@ fn holds() -> bool {
 
 /// A whole file mapped into memory: read-only (the library's file) or
 /// writable (the file a save fills). Unmapped when dropped.
-struct Mapped {
+pub(super) struct Mapped {
     at: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
     len: usize,
     /// The file, for a mapping made by [`Mapped::open`] ([`holds`]): open
@@ -161,7 +186,7 @@ impl Mapped {
 
     /// As [`Mapped::open`]; `hold` says whether the file stays open with
     /// the mapping.
-    fn open_holding(path: &std::path::Path, hold: bool) -> Option<Mapped> {
+    pub(super) fn open_holding(path: &std::path::Path, hold: bool) -> Option<Mapped> {
         // Opened as the standard library opens a file to read: others may
         // read, write, rename and delete it meanwhile, so a save still
         // renames the new library over this one.
@@ -188,7 +213,7 @@ impl Mapped {
         Mapped::map(&file, len, true)
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(super) fn bytes(&self) -> &[u8] {
         // SAFETY: the view holds `len` readable bytes until dropped.
         unsafe { std::slice::from_raw_parts(self.at.Value.cast(), self.len) }
     }
@@ -571,14 +596,29 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored. With
 /// no name it is made by `create` alone, outside the library.
+///
+/// opti-vicity: `create` is given the driver's blob of the pipeline when the pack of prepared
+/// pipelines has one (`super::pack`), to put in its description (`CachedPSO`); with `None` it
+/// compiles. A process with no library (`jaxe warm`'s) looks in the pack too, and keeps the blob of
+/// what it compiled there.
 pub(crate) fn pipeline(
     name: Option<&str>,
     load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
-    create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    let Some((name, library)) = name.and_then(|name| library().map(|library| (name, library))) else {
+    let Some(name) = name else {
+        if ahead() {
+            return Err(ahead_missed());
+        }
         MADE.fetch_add(1, Ordering::Relaxed);
-        return create();
+        return create(None);
+    };
+    let Some(library) = library() else {
+        if ahead() {
+            return super::pack::make(name, &create).ok_or_else(ahead_missed);
+        }
+        MADE.fetch_add(1, Ordering::Relaxed);
+        return from_pack_or_made(name, &create);
     };
     let wide = HSTRING::from(name);
     let began = std::time::Instant::now();
@@ -603,10 +643,16 @@ pub(crate) fn pipeline(
         }
         Err(e) => e,
     };
-    // Compiled outside any lock: compiles take up to seconds.
+    // opti-vicity: ahead of any draw, from the pack alone and not stored (see `AHEAD`).
+    if ahead() {
+        let _call = call("make", name);
+        return super::pack::make(name, &create).ok_or_else(ahead_missed);
+    }
+    // Made from the pack of prepared pipelines, else compiled; outside any
+    // lock: compiles take up to seconds.
     let pso = {
         let _call = call("make", name);
-        create()?
+        from_pack_or_made(name, &create)?
     };
     MADE.fetch_add(1, Ordering::Relaxed);
     crate::host::trail(|| {
@@ -617,14 +663,96 @@ pub(crate) fn pipeline(
         )
     });
     let _all = one_call();
-    let _stores = library.saving.read().unwrap_or_else(|e| e.into_inner());
-    let _call = call("store", name);
+    now_or_after_the_save(
+        &library.saving,
+        store_later(),
+        || {
+            if store_one(library, &wide, &pso) {
+                LAST_KEPT.with(|kept| kept.set(true));
+            }
+        },
+        || LATER.lock().unwrap_or_else(|e| e.into_inner()).push((wide.clone(), Later(pso.clone()))),
+    );
+    Ok(pso)
+}
+
+/// Stores `pso` as `name`; the caller holds `library.saving` for reading.
+/// False when the library refused it (a name already stored).
+fn store_one(library: &Library, name: &HSTRING, pso: &ID3D12PipelineState) -> bool {
+    let _call = call("store", &name.to_string());
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
-    if unsafe { library.library.StorePipeline(PCWSTR(wide.as_ptr()), &pso) }.is_ok() {
+    let stored = unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) }.is_ok();
+    if stored {
         library.added.fetch_add(1, Ordering::Relaxed);
-        LAST_KEPT.with(|kept| kept.set(true));
     }
+    stored
+}
+
+/// Runs `store` under `saving` read; while a save holds it for writing and `later` is set, runs
+/// `defer` instead of waiting for the save. True when it stored now.
+fn now_or_after_the_save(saving: &RwLock<()>, later: bool, store: impl FnOnce(), defer: impl FnOnce()) -> bool {
+    match saving.try_read() {
+        Ok(_stores) => {
+            store();
+            true
+        }
+        Err(std::sync::TryLockError::WouldBlock) if later => {
+            defer();
+            false
+        }
+        Err(_) => {
+            let _stores = saving.read().unwrap_or_else(|e| e.into_inner());
+            store();
+            true
+        }
+    }
+}
+
+/// Whether a pipeline made while a save writes the library out goes to the draws waiting for it at
+/// once and into the library after the save (`JAXE_LIBRARY_STORE_LATER`, on; `=0`: its worker waits
+/// for the save, as before). Ported from Darner (trustno1-coder). A save serialises the whole library
+/// under `saving`'s write side, and every store waits for it: on 2026-12-03 (the first session after
+/// a clean, the library 114-259 MB, saved every 20 s) the worst frames came right after each save,
+/// 500-1,050 ms, a frame waiting for a pipeline whose worker waited for the save.
+fn store_later() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_LIBRARY_STORE_LATER").is_none_or(|v| v != "0"))
+}
+
+/// A pipeline made during a save, for [`LATER`].
+struct Later(ID3D12PipelineState);
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Later {}
+
+/// Pipelines made while a save wrote the library out, stored after it ([`store_waiting`]).
+static LATER: Mutex<Vec<(HSTRING, Later)>> = Mutex::new(Vec::new());
+
+/// Stores the pipelines made during a save ([`LATER`]); they count for the next save.
+fn store_waiting(library: &Library) {
+    let waiting = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner()));
+    if waiting.is_empty() {
+        return;
+    }
+    let _all = one_call();
+    let _stores = library.saving.read().unwrap_or_else(|e| e.into_inner());
+    for (name, Later(pso)) in &waiting {
+        store_one(library, name, pso);
+    }
+}
+
+/// opti-vicity: the pipeline `name` made from its blob in the pack (`super::pack`), else compiled by
+/// `create`; what was compiled goes into this process's part of the pack, if it keeps one (`jaxe
+/// warm`'s).
+fn from_pack_or_made(
+    name: &str,
+    create: &impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    if let Some(pso) = super::pack::make(name, create) {
+        return Ok(pso);
+    }
+    let pso = create(None)?;
+    super::pack::keep(name, &pso);
     Ok(pso)
 }
 
@@ -646,8 +774,68 @@ pub(super) fn allows_static_samplers(host: &crate::host::Host) -> bool {
     })
 }
 
+/// The interval between saves while the PC is short of memory ([`crate::residency::pressured`]):
+/// the serialised library is written through the PC's memory and pushes the title's pages out
+/// (from foxhound and Darner).
+const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The interval between saves for a library of `bytes`: 20 s per 256 MB, 20 s at least (Darner's
+/// pacing, trustno1-coder), or `asked` seconds (`JAXE_LIBRARY_SAVE_S`). Each save serialises and
+/// writes the whole library: on 2026-12-05 every save of ~300 MB was followed by a frame of
+/// 130-1,024 ms, whether or not a pipeline waited for it.
+fn save_every_for(bytes: u64, asked: Option<u64>) -> std::time::Duration {
+    const BASE_S: u64 = 20;
+    const BASE_BYTES: u64 = 256 << 20;
+    std::time::Duration::from_secs(asked.unwrap_or_else(|| (BASE_S * bytes / BASE_BYTES).max(BASE_S)))
+}
+
+fn save_every_asked() -> Option<u64> {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("JAXE_LIBRARY_SAVE_S").ok().and_then(|v| v.trim().parse().ok()))
+}
+
+/// As [`save`], from a pipeline worker while the title runs: at most one save every
+/// `JAXE_LIBRARY_SAVE_BUSY_S` seconds (180; 20 as before), the first of a run after a whole
+/// interval too, and never sooner than [`save_every_for`]. From foxhound and Darner, who keep
+/// saves in a burst of new pipelines (a new place, a cutscene) to one every 180 s: that is when
+/// the title waits on them, and each save competes with them and with streaming. Here the saves
+/// when the queue runs dry are kept to it too: with few new pipelines (1-3 a second) the queue
+/// runs dry after each, and on 2026-12-05 those saves came every ~20 s, each followed by a frame of
+/// 130-1,024 ms. What was made meanwhile stays in the library (and the pack, and the driver's
+/// cache); the end of the run saves it ([`super::save_pipeline_cache`]).
+pub(crate) fn save_in_play() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static EVERY: OnceLock<std::time::Duration> = OnceLock::new();
+    let every = *EVERY.get_or_init(|| {
+        let secs = std::env::var("JAXE_LIBRARY_SAVE_BUSY_S").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(180);
+        std::time::Duration::from_secs(secs)
+    });
+    let due = {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        busy_save_due(&mut last, every, std::time::Instant::now())
+    };
+    if due {
+        save(false);
+    }
+}
+
+/// Whether a save in a burst is due at `now`, `every` after the last (the first one too); notes it.
+fn busy_save_due(last: &mut Option<std::time::Instant>, every: std::time::Duration, now: std::time::Instant) -> bool {
+    match *last {
+        None => {
+            *last = Some(now);
+            false
+        }
+        Some(t) if now.duration_since(t) < every => false,
+        _ => {
+            *last = Some(now);
+            true
+        }
+    }
+}
+
 /// Writes the library and the early list if pipelines were added since the
-/// last save and `SAVE_EVERY` has passed (or `now`).
+/// last save and its interval has passed ([`save_every_for`]; or `now`).
 /// The largest library ([`save`]) written while the title runs, in bytes (`JAXE_LIBRARY_PLAY_SAVE_MB`, 256 when
 /// unset; a large value writes it whatever its size, as before). Larger, it is written at the end of the run only.
 fn in_play_most() -> u64 {
@@ -660,11 +848,16 @@ fn in_play_most() -> u64 {
 
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+        let every = if crate::residency::pressured() {
+            SAVE_EVERY_PRESSURED
+        } else {
+            let bytes = SAVED.load(Ordering::Relaxed).max(library._blob.bytes().len() as u64);
+            save_every_for(bytes, save_every_asked())
+        };
+        if !now && last.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         *last = Some(std::time::Instant::now());
@@ -673,6 +866,8 @@ pub(crate) fn save(now: bool) {
         tracing::warn!(error = %e, "host pipeline library not saved");
         return;
     }
+    // Those made during the last save go in with this one.
+    store_waiting(library);
     let tmp = dir.join(LIBRARY_FILE).with_extension("tmp");
     // The bytes of the library written to `tmp`; 0 when no pipeline was
     // added: the library on disk is then what it was, and only the early
@@ -718,6 +913,8 @@ pub(crate) fn save(now: bool) {
             size
         }
     };
+    // Made while it wrote: stored now, saved with the next save (at the end of the run at the latest).
+    store_waiting(library);
     // Through `used`: a process that asked for none yet (`jaxe shaders`)
     // must not write the earlier runs' list over with nothing.
     let used: Vec<String> = used().iter().flatten().cloned().collect();
@@ -737,16 +934,27 @@ pub(crate) fn save(now: bool) {
         });
     }
     let slow: Vec<String> = slow_ones().iter().flatten().map(|(key, ms)| format!("{key} {ms}")).collect();
+    let mut masked: Vec<&str> = used.iter().filter_map(|k| k.strip_suffix("+mask")).collect();
+    masked.sort_unstable();
     let written = library_written
         .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
-        .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
+        .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()))
+        .and_then(|()| match masked.is_empty() {
+            true => Ok(()),
+            false => write_atomically(&dir.join(MASKED_FILE), masked.join("\n").as_bytes()),
+        });
     match written {
         Ok(()) => tracing::info!(
             bytes,
             early = used.len(),
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
+            from_pack = super::pack::FROM_PACK.load(Ordering::Relaxed),
+            pack_refused = super::pack::REFUSED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
+            ahead_made = super::make::AHEAD_MADE.load(Ordering::Relaxed),
+            ahead_missed = super::make::AHEAD_MISSED.load(Ordering::Relaxed),
+            ahead_skipped = super::make::AHEAD_SKIPPED.load(Ordering::Relaxed),
             "host pipeline library saved"
         ),
         Err(e) => tracing::warn!(error = %e, "host pipeline library not saved"),
@@ -854,7 +1062,12 @@ fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
             .get()
             .and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok())
             .unwrap_or_default();
-        let set: HashSet<String> = listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+        let mut set: HashSet<String> = listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+        // opti-vicity: the sample-mask variants drawn with before, also after the launcher's clean
+        // emptied the early list (it keeps MASKED_FILE).
+        if let Some(dir) = DIR.get() {
+            set.extend(masked_keys(dir).iter().map(|key| masked_entry(key)));
+        }
         tracing::info!(pipelines = set.len(), "title pipelines to start early");
         *used = Some(set);
     }
@@ -872,6 +1085,42 @@ pub(crate) fn wanted_early(key: &str) -> bool {
         return true;
     }
     used().as_ref().is_some_and(|s| s.contains(key))
+}
+
+/// Whether `key` is on the early list itself (`JAXE_EARLY_ALL` aside).
+pub(crate) fn listed(key: &str) -> bool {
+    used().as_ref().is_some_and(|s| s.contains(key))
+}
+
+/// opti-vicity (from Darner): the early list's entry for the sample-mask variant of the title
+/// pipeline with `key` (`super::host_pipeline_masked`), known when the title creates the plain
+/// one (the variant's own key is not, until its vertex stage is translated).
+pub(crate) fn masked_entry(key: &str) -> String {
+    format!("{key}+mask")
+}
+
+/// opti-vicity: the title pipelines (by key, one a line) whose sample-mask variant a draw asked
+/// for, in this or an earlier run. Beside the early list, and kept by the launcher's clean, as the
+/// book is: a variant is in no book (the book has the title's pipelines), so `jaxe warm` makes
+/// those listed here beside their plain pipeline (`super::known::make`); without it, the first
+/// session after a clean compiled each one in play (244 of 244 compiled in the world, 2026-12-05).
+const MASKED_FILE: &str = "masked-pipelines.txt";
+
+/// opti-vicity: the keys [`MASKED_FILE`] in `dir` lists, with those the early list there marks.
+pub(crate) fn masked_keys(dir: &std::path::Path) -> HashSet<String> {
+    let mut keys: HashSet<String> = HashSet::new();
+    for file in [MASKED_FILE, EARLY_FILE] {
+        let listed = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        keys.extend(
+            listed
+                .lines()
+                .map(|l| l.trim())
+                .filter_map(|l| if file == MASKED_FILE { Some(l) } else { l.strip_suffix("+mask") })
+                .filter(|k| !k.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    keys
 }
 
 /// A draw or dispatch requested the title pipeline with `key`.
@@ -893,7 +1142,7 @@ mod tests {
         let result = pipeline(
             None,
             |_, _| panic!("loaded a pipeline without a library name"),
-            || {
+            |_| {
                 created.set(true);
                 Err(windows::core::Error::empty())
             },
@@ -912,6 +1161,57 @@ mod tests {
         assert_ne!(a, name("mesh", b"root", &[b"vs", b"ps"], "state"));
         // Parts do not run into each other.
         assert_ne!(a, name("graphics", b"root", &[b"vsp", b"s"], "state"));
+    }
+
+    /// A pipeline made while a save holds the library is handed on at once and stored later,
+    /// not after waiting for the save; with the switch off it waits, as before.
+    #[test]
+    fn a_store_during_a_save_is_left_for_after_it() {
+        use std::cell::Cell;
+        let saving = RwLock::new(());
+        let (stored, deferred) = (Cell::new(0), Cell::new(0));
+        assert!(now_or_after_the_save(&saving, true, || stored.set(stored.get() + 1), || deferred.set(deferred.get() + 1)));
+        assert_eq!((stored.get(), deferred.get()), (1, 0), "no save: stored now");
+        {
+            let _save = saving.write().unwrap();
+            assert!(!now_or_after_the_save(&saving, true, || stored.set(stored.get() + 1), || deferred.set(deferred.get() + 1)));
+            assert_eq!((stored.get(), deferred.get()), (1, 1), "during a save: left for after it, without waiting");
+        }
+        // Switched off: the store waits for the save, then stores.
+        let saving = std::sync::Arc::new(RwLock::new(()));
+        let save = saving.write().unwrap();
+        let waiter = {
+            let saving = saving.clone();
+            std::thread::spawn(move || now_or_after_the_save(&saving, false, || {}, || panic!("not deferred when off")))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "it waits for the save");
+        drop(save);
+        assert!(waiter.join().unwrap());
+    }
+
+    /// Saves come 20 s apart up to 256 MB of library and further apart above; asked, as asked.
+    #[test]
+    fn larger_libraries_are_saved_less_often() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(save_every_for(0, None), s(20));
+        assert_eq!(save_every_for(114 << 20, None), s(20));
+        assert_eq!(save_every_for(300 << 20, None), s(23));
+        assert_eq!(save_every_for(1 << 30, None), s(80));
+        assert_eq!(save_every_for(1 << 30, Some(5)), s(5));
+    }
+
+    /// In a burst, the first save waits a whole interval, then one an interval.
+    #[test]
+    fn saves_in_a_burst_wait_their_interval() {
+        let every = std::time::Duration::from_secs(180);
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(!busy_save_due(&mut last, every, start), "not the first time");
+        assert!(!busy_save_due(&mut last, every, start + std::time::Duration::from_secs(100)));
+        assert!(busy_save_due(&mut last, every, start + every));
+        assert!(!busy_save_due(&mut last, every, start + every + std::time::Duration::from_secs(20)));
+        assert!(busy_save_due(&mut last, every, start + every * 2));
     }
 
     #[test]

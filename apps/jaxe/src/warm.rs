@@ -47,7 +47,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let fingerprint = known::fingerprint();
     // jaxe: the driver keeps a cache on disk for each name a process runs under (the launcher's
     // `jaxe_sm.exe` beside `jaxe.exe`), so what was made is noted for the name it was made under.
-    let mark = driver_mark(&fingerprint);
+    let mark = driver_mark(&dir, &fingerprint);
+    // opti-vicity: parts a precompile that was stopped left are joined first (not by `--count`, which
+    // the launcher may ask while a precompile writes its parts).
+    if !count {
+        merge_pack(&dir);
+    }
     // Those in the pipeline library already are not compiled here: the store loads them under this
     // name, which fills the name's cache in a fraction of the time ([`store_in_library`]).
     let in_library = library_done(&dir, &fingerprint);
@@ -67,6 +72,10 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
+    // opti-vicity: those whose sample-mask variant earlier runs drew with: drawn with too (also after a
+    // clean emptied the early list), and each made with its variant (`known::make`).
+    let masked = known::masked_keys(&dir);
+    let early_or_masked = |key: &str| early.contains(key) || masked.contains(key);
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
@@ -77,7 +86,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 && (!used || early.contains(key))
         })
         .collect();
-    all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    all.sort_by_key(|&n| (!early_or_masked(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
     // opti-vicity: `--count`, for the launcher: how many are left, nothing made.
     if count {
@@ -87,11 +96,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
-        "{} pipelines known, {} made before ({mark}), {} bad; {} to make, {jobs} processes",
+        "{} pipelines known, {} made before ({mark}), {} bad; {} to make ({} with a sample-mask variant), {jobs} processes",
         keys.len(),
         done.len(),
         bad.len(),
-        all.len()
+        all.len(),
+        all.iter().filter(|&&n| masked.contains(keys[n].as_str())).count()
     );
     let chunks: Vec<&[usize]> = all.chunks(at_once()).collect();
     let next = AtomicUsize::new(0);
@@ -153,6 +163,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    // opti-vicity: the blobs of what was made here into the pack, before the library's step (which
+    // then makes from the pack what the driver's cache let go).
+    merge_pack(&dir);
     // jaxe: then the pipeline library, where the game looks first. Those made for this translation that
     // are not in it are put there, and those in it this name's driver cache has not seen are loaded from it
     // under this name (with `again`: all of them, its cache was emptied); in the order they were made in.
@@ -193,16 +206,58 @@ fn into_library(made: bool, kept: bool, again: bool, bad: bool, early: bool) -> 
 /// executable's name after it where that is not `jaxe` (the driver's cache on disk is the name's;
 /// the launcher's Smooth Motion copy runs as `jaxe_sm.exe`). `jaxe.exe` keeps the bare
 /// fingerprint the precompile noted before names were.
-fn driver_mark(fingerprint: &str) -> String {
+fn driver_mark(dir: &Path, fingerprint: &str) -> String {
     let name = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    if name.is_empty() || name.eq_ignore_ascii_case("jaxe") {
+    let mark = if name.is_empty() || name.eq_ignore_ascii_case("jaxe") {
         fingerprint.to_owned()
     } else {
         format!("{fingerprint}-{name}")
+    };
+    with_pack(with_places(mark, listed_samplers(dir)), known::pack_on())
+}
+
+/// opti-vicity: joins the blobs the precompile's processes kept into the pack of prepared pipelines
+/// ([`known::merge_pack`]), and says what it holds.
+fn merge_pack(dir: &Path) {
+    if !known::pack_on() {
+        return;
     }
+    match known::merge_pack(dir, &known::pack_fingerprint()) {
+        Ok(m) if m.added > 0 => println!(
+            "pipeline pack: {} added, {} pipelines in {:.0} MB",
+            m.added,
+            m.pipelines,
+            m.bytes as f64 / f64::from(1 << 20)
+        ),
+        Ok(_) => {}
+        Err(e) => println!("the pipeline pack could not be written ({e}): the game compiles what it lacks"),
+    }
+}
+
+/// opti-vicity: the mark of pipelines whose driver blob went into the pack of prepared pipelines
+/// (`jaxe_gpu::pipeline::pack`) gets `+pack`: those made before only the driver's own cache kept, and it
+/// lets most of them go (about 2 GB of it stays), so a precompile with the pack makes them again, once.
+fn with_pack(mark: String, pack: bool) -> String {
+    if pack { format!("{mark}+pack") } else { mark }
+}
+
+/// opti-vicity: the mark of pipelines made with the list of static samplers in place
+/// (`static-samplers.txt`, `jaxe_gpu::pipeline::places`) gets `+places`. A compiled pipeline holds its
+/// samplers' places, which follow from that list: those made before the game ever wrote it (a fresh
+/// install, or a clean that took it) have other places, and the driver compiled them all again in the
+/// game (2026-12-03: 1,856 after a full precompile, 4 minutes at 1-2 fps). So a precompile with the
+/// list makes them again, once.
+fn with_places(mark: String, samplers: usize) -> String {
+    if samplers == 0 { mark } else { format!("{mark}+places") }
+}
+
+/// The static samplers `static-samplers.txt` lists (its first line is its head).
+fn listed_samplers(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("static-samplers.txt"))
+        .map_or(0, |s| s.lines().skip(1).filter(|l| !l.trim().is_empty()).count())
 }
 
 /// jaxe: the keys `library-done.txt` notes in the pipeline library for this translation; none
@@ -426,6 +481,7 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
     let cfg = jaxe_core::Config::load()?;
     jaxe_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
+    known::keep_blobs_in(dir);
     let mut out = std::io::stdout();
     known::make(dir, &these, |n, came| {
         let told = match came {
@@ -444,7 +500,19 @@ fn make(dir: &Path, these: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::into_library;
+    use super::{into_library, with_pack, with_places};
+
+    #[test]
+    fn pipelines_made_without_the_samplers_list_are_made_again_with_it() {
+        assert_eq!(with_places("f-opti-vicity".into(), 0), "f-opti-vicity");
+        assert_eq!(with_places("f-opti-vicity".into(), 21), "f-opti-vicity+places");
+    }
+
+    #[test]
+    fn pipelines_made_before_the_pack_are_made_again_for_it() {
+        assert_eq!(with_pack("f+places".into(), true), "f+places+pack");
+        assert_eq!(with_pack("f+places".into(), false), "f+places");
+    }
 
     #[test]
     fn only_pipelines_drawn_with_go_into_the_library() {

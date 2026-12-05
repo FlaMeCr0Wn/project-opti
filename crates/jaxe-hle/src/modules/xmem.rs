@@ -112,6 +112,10 @@ pub extern "system" fn XMemVirtualAlloc(
         },
     };
     let asked = protect;
+    // opti-vicity: the title's alias pool (render targets and pass buffers that share physical
+    // pages), told by its exact arguments as larp tells it (GPL-3.0-or-later): logged with its
+    // range, to see what its host copies cost before it is made the card's alone.
+    let alias_pool = (kind, flags, asked) == (0x2040_2000, 0x23, 0x2404);
     let mut protect = match protect & HOST_PROTECTION {
         0 => PAGE_NOACCESS,
         p => p,
@@ -194,6 +198,13 @@ pub extern "system" fn XMemVirtualAlloc(
             flags = format_args!("{flags:#x}"),
             at = format_args!("{at:p}"),
             "XMemVirtualAlloc"
+        );
+    }
+    if alias_pool {
+        tracing::info!(
+            at = format_args!("{at:p}"),
+            size_mb = size >> 20,
+            "the title's alias pool reserved (render targets sharing pages); its copies in the traffic lines are those in this range"
         );
     }
     if !at.is_null() && !placeholder {

@@ -100,6 +100,8 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     if shaders.is_empty() || !book.keys.insert(id) {
         return;
     }
+    // opti-vicity: the first-load session counts its quiet from the last one new to the book.
+    crate::prime::pipeline_asked();
     let mut entry = id.to_vec();
     entry.push(shaders.len() as u8);
     for s in shaders {
@@ -124,9 +126,20 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     book.added += 1;
 }
 
+/// opti-vicity: writes what was noted now, and waits for a write the book's thread is making: the
+/// first-load session (`crate::prime`) ends the process right after.
+pub(crate) fn flush_now() {
+    flush();
+}
+
+/// Held while noted pipelines are written, so that [`flush_now`] also waits for a write the
+/// book's thread had begun.
+static WRITING: Mutex<()> = Mutex::new(());
+
 /// Writes what was noted.
 fn flush() {
     let Some(Some(book)) = BOOK.get() else { return };
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, new, added) = {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         if book.added == 0 {
@@ -193,9 +206,7 @@ pub fn count(dir: &Path) -> usize {
 /// The key of each pipeline known in `dir`, as the early list has it.
 pub fn keys(dir: &Path) -> Vec<String> {
     let mut all = Vec::new();
-    walk_pipelines(dir, |_, e| {
-        all.push(e.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect());
-    });
+    walk_pipelines(dir, |_, e| all.push(key_of(e)));
     all
 }
 
@@ -218,6 +229,38 @@ pub fn fingerprint() -> String {
 pub fn use_translations(dir: PathBuf) {
     super::places::use_list(dir.with_file_name("pipelines"));
     crate::shader_cache::use_shader_cache(dir);
+}
+
+/// opti-vicity: the driver's blob of every pipeline this process compiles goes into a part of the pack
+/// of prepared pipelines under `dir` (the game's pipeline folder), and a pipeline the pack has is made
+/// from its blob (`super::pack`). For `jaxe warm`'s processes; [`merge_pack`] joins the parts.
+pub fn keep_blobs_in(dir: &Path) {
+    super::pack::record_to(dir);
+}
+
+/// opti-vicity: what [`merge_pack`] did: records joined, and the pack's size and records after.
+pub use super::pack::Merged as PackMerged;
+
+/// opti-vicity: joins the parts [`keep_blobs_in`]'s processes wrote under `dir` into the pack, made
+/// under `fingerprint` ([`pack_fingerprint`]): a pack of another driver starts again.
+pub fn merge_pack(dir: &Path, fingerprint: &str) -> std::io::Result<PackMerged> {
+    super::pack::merge(dir, fingerprint)
+}
+
+/// opti-vicity: what the pack's blobs depend on, the driver alone (`driver-` and its version). A
+/// blob is looked up by its pipeline's library name, which hashes the translated code: another
+/// translation gives other names, not wrong blobs. With the translation in it ([`fingerprint`]),
+/// the game never used the pack with hardware ray tracing on: that turns the translator's ray
+/// queries on in the game only, after `jaxe warm` had written the pack (2026-12-03, a full
+/// Prepare's 2.46 GB pack left unused, 1,972 pipelines compiled in the game).
+pub fn pack_fingerprint() -> String {
+    let driver = crate::host::host().map_or(0, |host| host.driver());
+    format!("driver-{driver:016x}")
+}
+
+/// opti-vicity: whether runs make pipelines from the pack (`JAXE_PIPELINE_PACK`, on unless 0).
+pub fn pack_on() -> bool {
+    std::env::var_os("JAXE_PIPELINE_PACK").is_none_or(|v| v != "0")
 }
 
 /// jaxe: the pipeline library in `dir` is used as the game uses it ([`store`]). Before anything
@@ -307,15 +350,52 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         file.read_exact(&mut bytes).ok()?;
         Some(bytes)
     };
+    let masked = super::library::masked_keys(dir);
     for n in which {
         let Some(entry) = entries.get(n) else { continue };
         each(*n, None);
         let began = std::time::Instant::now();
         let made = parse(entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
+            .and_then(|(shaders, g)| {
+                let made = HostPipeline::new(&shaders, g.as_deref())?;
+                if masked.contains(&key_of(entry)) {
+                    make_masked(&shaders, g.as_deref());
+                }
+                Some(made)
+            })
             .is_some();
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
+}
+
+/// opti-vicity: the keys of the pipelines whose sample-mask variant earlier runs drew with
+/// (`masked-pipelines.txt` beside the library, which the launcher's clean keeps).
+pub fn masked_keys(dir: &Path) -> HashSet<String> {
+    super::library::masked_keys(dir)
+}
+
+/// The key of a book entry, as the early list has it.
+fn key_of(entry: &[u8]) -> String {
+    entry.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// opti-vicity: makes the sample-mask variant of the pipeline of `shaders` and `g` as the game
+/// makes it (`super::masked_pending`): its pixel shader translated to discard what the mask leaves
+/// out, reading the position where the vertex or mesh stage writes it. The variant is in no book:
+/// made here, its driver blob goes into the pack under the name the game looks it up by, and the
+/// game makes it from there instead of compiling it in play.
+fn make_masked(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> bool {
+    let Some(ps) = shaders.iter().position(|s| s.stage == "pixel") else { return false };
+    let position_row = match shaders.iter().find(|s| matches!(s.stage, "vertex" | "mesh")) {
+        Some(before) => match before.translated() {
+            Some(t) => jaxe_shader::emit::position_row(&t.host.dxil),
+            None => return false,
+        },
+        None => None,
+    };
+    let mut shaders = shaders.to_vec();
+    shaders[ps] = shaders[ps].masked(jaxe_shader::emit::PixelMask { position_row });
+    HostPipeline::new(&shaders, g).is_some()
 }
 
 #[allow(clippy::type_complexity)]

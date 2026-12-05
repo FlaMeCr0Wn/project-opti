@@ -58,6 +58,9 @@ mod host;
 mod overlay;
 #[cfg(windows)]
 mod pixels;
+/// opti-vicity: `JAXE_PRIME=1`, the first-load session (black screen, ends itself with 83).
+#[cfg(windows)]
+pub mod prime;
 /// opti-vicity: the game window's name, caption, icons and title bar.
 #[cfg(windows)]
 pub mod shell;

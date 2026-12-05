@@ -2408,11 +2408,17 @@ fn keep_by_list() -> bool {
 thread_local! {
     /// The list that binds on this thread now ([`keeping`]); null: none.
     static KEEPER: std::cell::Cell<*const crate::host::HostList> = const { std::cell::Cell::new(std::ptr::null()) };
-    /// The resources this thread had a list keep: (the list, its resets), their addresses.
-    static KEPT_SEEN: std::cell::RefCell<((usize, u64), std::collections::HashSet<usize>)> =
-        std::cell::RefCell::new(((0, 0), std::collections::HashSet::new()));
+    /// The resources this thread had a list keep: (the list, its resets), their addresses. Hashed as
+    /// addresses (`crate::host::AddressHash`), not with SipHash: asked for every dynamic slot a list
+    /// makes, the set's SipHash inserts were ~4 % of the list threads' samples (jaxe, a profile,
+    /// 2026-12-03; ported 2026-12-05).
+    static KEPT_SEEN: std::cell::RefCell<((usize, u64), KeptSeen)> = std::cell::RefCell::new(((0, 0), KeptSeen::default()));
     static KEEP_BY_LIST_LOCAL: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
+
+/// The set behind [`KEPT_SEEN`].
+#[cfg(windows)]
+type KeptSeen = std::collections::HashSet<usize, std::hash::BuildHasherDefault<crate::host::AddressHash>>;
 
 /// While it lives, dynamic slots made on this thread have what they show kept by its list ([`keep_by_list`]).
 #[cfg(windows)]

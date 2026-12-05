@@ -217,6 +217,7 @@ impl Shader {
                 }
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    crate::prime::shader_translated();
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 }
                 match &done {
@@ -735,8 +736,13 @@ struct Pipeline {
     host: Arc<make::Pending>,
     /// The host pipeline with its pixel shader translated for the console's sample mask, made on
     /// the first draw under one ([`host_pipeline_masked`]); `None` without a pixel shader.
+    /// (Shared with the thread that makes it at creation when an earlier run drew with it,
+    /// [`masked_early`].)
     #[cfg(windows)]
-    masked: OnceLock<Option<Arc<make::Pending>>>,
+    masked: Arc<OnceLock<Option<Arc<make::Pending>>>>,
+    /// Whether a draw under the sample mask asked for the variant: noted on the early list once.
+    #[cfg(windows)]
+    masked_noted: std::sync::atomic::AtomicBool,
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
@@ -814,6 +820,11 @@ pub(crate) fn host_pipeline_masked<'a>(this: This, bound: &host::TargetFormats) 
         return None;
     }
     let p = pipeline(this);
+    // opti-vicity (from Darner, DARNER_MASKED_EARLY): noted for the next run, which makes the
+    // variant at the title's creation of the pipeline instead of at the first masked draw.
+    if !p.host.is_left_out() && !p.masked_noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        library::note_used(&library::masked_entry(p.host.key()));
+    }
     let masked = match p.masked.get() {
         Some(masked) => masked.as_ref()?,
         None => {
@@ -825,16 +836,89 @@ pub(crate) fn host_pipeline_masked<'a>(this: This, bound: &host::TargetFormats) 
                 _ => None,
             };
             p.masked
-                .get_or_init(|| {
-                    let mut shaders = p.shaders.clone();
-                    shaders[ps?] = shaders[ps?].masked(jaxe_shader::emit::PixelMask { position_row });
-                    let graphics = p.host.graphics.as_deref().map(|g| Box::new(g.clone()));
-                    Some(Arc::new(make::Pending::new(shaders, graphics)))
-                })
+                .get_or_init(|| masked_pending(&p.shaders, &p.host, position_row))
                 .as_ref()?
         }
     };
     make::masked_for(masked, bound)
+}
+
+/// The sample-mask variant of the host pipeline `host` made of `shaders`: its pixel shader
+/// translated to discard what the mask leaves out, reading the position at `position_row`.
+/// `None` without a pixel shader.
+#[cfg(windows)]
+fn masked_pending(
+    shaders: &[Arc<Shader>],
+    host: &make::Pending,
+    position_row: Option<u32>,
+) -> Option<Arc<make::Pending>> {
+    let ps = shaders.iter().position(|s| s.stage == "pixel")?;
+    let mut shaders = shaders.to_vec();
+    shaders[ps] = shaders[ps].masked(jaxe_shader::emit::PixelMask { position_row });
+    let graphics = host.graphics.as_deref().map(|g| Box::new(g.clone()));
+    Some(Arc::new(make::Pending::new(shaders, graphics)))
+}
+
+/// opti-vicity (from Darner's DARNER_MASKED_EARLY, GPL-3.0-or-later): whether the sample-mask
+/// variants earlier runs drew with are made at the title's creation of their pipeline. A run
+/// through a new part of the city translated 158 masked pixel shaders and made 235 masked
+/// pipelines in play (2026-12-05); a variant not made yet draws every pixel, and its making
+/// competes with the plain pipelines draws wait for. `JAXE_MASKED_EARLY=0`: made on the first
+/// masked draw only, as before.
+#[cfg(windows)]
+fn masked_early() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    // (Not with the sample mask ignored, `JAXE_SAMPLE_MASK=0`: no draw takes a variant then.)
+    *ON.get_or_init(|| std::env::var_os("JAXE_MASKED_EARLY").is_none_or(|v| v != "0") && crate::list::sample_mask_on())
+}
+
+/// What the thread of [`masked_early`] makes a variant from.
+#[cfg(windows)]
+struct MaskedJob {
+    shaders: Vec<Arc<Shader>>,
+    host: Arc<make::Pending>,
+    masked: Arc<OnceLock<Option<Arc<make::Pending>>>>,
+}
+
+/// Hands the variant of a pipeline created now to one thread of its own: the variant's pixel
+/// shader reads the position where the vertex or mesh shader writes it, which only that stage's
+/// translation says, and translating on the title's creating thread would slow its loading.
+/// The thread translates that stage (the plain pipeline's making finds it done), then queues the
+/// variant as an early pipeline for the workers.
+#[cfg(windows)]
+fn make_masked_early(job: MaskedJob) {
+    use std::sync::mpsc::{Sender, channel};
+    static LINE: OnceLock<Mutex<Option<Sender<MaskedJob>>>> = OnceLock::new();
+    let line = LINE.get_or_init(|| {
+        let (send, take) = channel::<MaskedJob>();
+        let spawned = std::thread::Builder::new()
+            .name("jaxe-masked-early".into())
+            .spawn(move || {
+                let mut started = 0u64;
+                for job in take {
+                    let before = job.shaders.iter().find(|s| matches!(s.stage, "vertex" | "mesh"));
+                    let position_row = match before {
+                        Some(before) => match before.translated() {
+                            Some(t) => jaxe_shader::emit::position_row(&t.host.dxil),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let masked = job.masked.get_or_init(|| masked_pending(&job.shaders, &job.host, position_row));
+                    if let Some(masked) = masked {
+                        make::early_masked(masked);
+                        started += 1;
+                        if started.is_power_of_two() {
+                            tracing::info!(started, "masked variants earlier runs drew with, started at creation (JAXE_MASKED_EARLY=0: not)");
+                        }
+                    }
+                }
+            });
+        Mutex::new(spawned.ok().map(|_| send))
+    });
+    if let Some(send) = line.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = send.send(job);
+    }
 }
 
 /// Why the title pipeline `this` has no host pipeline now, for the drop
@@ -1070,7 +1154,9 @@ fn hand_out(
         #[cfg(windows)]
         host,
         #[cfg(windows)]
-        masked: OnceLock::new(),
+        masked: Arc::new(OnceLock::new()),
+        #[cfg(windows)]
+        masked_noted: std::sync::atomic::AtomicBool::new(false),
         #[cfg(windows)]
         builder,
         shaders,
@@ -1080,6 +1166,19 @@ fn hand_out(
         #[cfg(all(windows, feature = "diagnostics"))]
         skip_try: std::sync::atomic::AtomicU8::new(0),
     });
+    // Drawn under a sample mask in an earlier run: its masked variant is started now too.
+    #[cfg(windows)]
+    if masked_early()
+        && !pipeline.host.is_left_out()
+        && pipeline.shaders.iter().any(|s| s.stage == "pixel")
+        && library::listed(&library::masked_entry(pipeline.host.key()))
+    {
+        make_masked_early(MaskedJob {
+            shaders: pipeline.shaders.clone(),
+            host: pipeline.host.clone(),
+            masked: pipeline.masked.clone(),
+        });
+    }
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
 
@@ -1256,6 +1355,9 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+// opti-vicity: the pack of prepared pipelines (driver blobs, `CachedPSO`).
+#[cfg(windows)]
+mod pack;
 #[cfg(windows)]
 pub(crate) mod places;
 
