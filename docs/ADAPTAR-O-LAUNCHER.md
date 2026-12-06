@@ -96,8 +96,12 @@ O launcher baixa, conferindo tamanho e SHA-256 (`work.rs`):
 |---|---|
 | `D3D12\` | Agility SDK do NuGet da Microsoft (`D3D12_VERSION`). |
 | `shader-replace\` | `shader-replace.zip` da release deste repositório (tag, tamanho e hash em `shader-replace.txt`). |
+| `amd\` | Só em placa AMD: `engine-amd.zip` da mesma release (`engine-amd.txt`): `opti-vicity-amd.exe`, os shaders dele e uma cópia do `D3D12\`. |
 | `dlss\` | GitHub da NVIDIA (`DLSS_TAG`), pelo botão. |
 | `fidelityfx\` | GitHub da AMD (`FIDELITYFX_TAG`), pelo botão. |
+
+Cada pasta baixada de uma release guarda a tag num `.release`: um launcher que cita outra tag baixa de novo.
+`OPTI_ENGINE=amd` ou `nvidia` no ambiente do launcher força um dos motores (teste).
 
 Opcionais, da pessoa: `background-video.mp4`, `background.png`, `title.png`.
 

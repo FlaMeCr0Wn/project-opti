@@ -51,7 +51,7 @@ pub struct Plan {
 /// Runs `plan` on a thread of its own; `post` delivers each event to the window. The engine makes
 /// every pipeline in the game (it holds the menu and the loading screen for them), so nothing is
 /// prepared ahead: the engine's files are fetched if missing, and the game started.
-pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
+pub fn start(mut plan: Plan, post: impl Fn(Event) + Send + 'static) {
     STOPPED.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(settings::logs_dir());
@@ -64,6 +64,10 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         {
             post(Event::Failed(why));
             return;
+        }
+        // On an AMD card the AMD engine, now that it is there.
+        if let Some(engine) = settings::engine() {
+            plan.engine = engine;
         }
         post(Event::Prepared);
         if plan.run {
@@ -371,11 +375,37 @@ fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
 const D3D12_VERSION: &str = "1.620.2";
 const D3D12_CORE: (u64, &str) = (4_874_024, "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0");
 
-/// The compiled replacement shaders the engine reads (`shader-replace\` beside the launcher): one
-/// zip on a release of its own in this repository, made by `scripts\build-launcher.ps1 -Package`,
-/// which writes `shader-replace.txt` (its release tag, size and SHA-256).
+/// The engine's files on a release of this repository, made by `scripts\build-launcher.ps1
+/// -Package`, which writes each one's release tag, size and SHA-256 here:
+/// - `shader-replace.zip`: the compiled replacement shaders of this exe's engine (NVIDIA and the
+///   other cards), into `shader-replace\` beside the launcher;
+/// - `engine-amd.zip`: larp's engine for AMD cards (its AMD branch, built as `opti-vicity-amd.exe`)
+///   with its own shaders, into `amd\`.
 const SHADER_REPLACE: &str = include_str!("../shader-replace.txt");
+const ENGINE_AMD: &str = include_str!("../engine-amd.txt");
 const RELEASES: &str = "https://github.com/FlaMeCr0Wn/project-opti/releases/download";
+/// In a fetched folder, the release tag it came from: a launcher naming another one fetches it again.
+const STAMP: &str = ".release";
+
+fn stamped(dir: &Path, tag: &str) -> bool {
+    std::fs::read_to_string(dir.join(STAMP)).is_ok_and(|s| s.trim() == tag)
+}
+
+/// The AMD engine's release, on an AMD card (none named: this exe's engine runs there too).
+fn amd_release() -> Option<(&'static str, u64, &'static str)> {
+    release_entry(ENGINE_AMD).filter(|_| settings::amd_card())
+}
+
+/// This exe's shaders: beside it, from the release it names; a build without them beside it
+/// takes its own (`target\shader-replace`, a few folders up).
+fn shaders_ready() -> bool {
+    let Ok(base) = launcher_dir() else { return false };
+    let beside = base.join("shader-replace");
+    if settings::has_shaders(&beside) {
+        return release_entry(SHADER_REPLACE).is_none_or(|(tag, _, _)| stamped(&beside, tag));
+    }
+    settings::shader_replace_dir().is_some()
+}
 
 /// What the engine needs beside the launcher and is not there yet.
 pub fn engine_files_missing() -> Vec<&'static str> {
@@ -383,18 +413,25 @@ pub fn engine_files_missing() -> Vec<&'static str> {
     if !settings::d3d12_ready() {
         missing.push("D3D12");
     }
-    if settings::shader_replace_dir().is_none() {
+    if let Some((tag, _, _)) = amd_release() {
+        if !(settings::amd_dir().is_some_and(|d| stamped(&d, tag)) && settings::amd_engine().is_some()) {
+            missing.push("engine-amd");
+        }
+    } else if !shaders_ready() {
         missing.push("shader-replace");
     }
     missing
 }
 
-/// Fetches what [`engine_files_missing`] names: Direct3D 12 from Microsoft's NuGet and the
-/// replacement shaders from this repository's release, each checked by size and SHA-256.
+/// Fetches what [`engine_files_missing`] names: Direct3D 12 from Microsoft's NuGet, then the
+/// engine's files from this repository's release (each checked by size and SHA-256).
 fn ensure_engine_files(post: &impl Fn(Event)) -> Result<(), String> {
     let missing = engine_files_missing();
     if missing.contains(&"D3D12") {
         fetch_d3d12(post)?;
+    }
+    if missing.contains(&"engine-amd") {
+        fetch_engine_amd(post)?;
     }
     if missing.contains(&"shader-replace") {
         fetch_shader_replace(post)?;
@@ -447,8 +484,8 @@ fn fetch_d3d12(post: &impl Fn(Event)) -> Result<(), String> {
     result
 }
 
-/// `SHADER_REPLACE`'s `tag=`, `size=` and `sha256=` lines.
-fn shader_replace_release(text: &str) -> Option<(&str, u64, &str)> {
+/// The `tag=`, `size=` and `sha256=` lines of `SHADER_REPLACE` or `ENGINE_AMD`.
+fn release_entry(text: &str) -> Option<(&str, u64, &str)> {
     let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=').map(str::trim));
     let tag = field("tag").filter(|t| !t.is_empty())?;
     let size = field("size")?.parse().ok()?;
@@ -457,24 +494,57 @@ fn shader_replace_release(text: &str) -> Option<(&str, u64, &str)> {
 }
 
 fn fetch_shader_replace(post: &impl Fn(Event)) -> Result<(), String> {
-    let (tag, size, hash) = shader_replace_release(SHADER_REPLACE).ok_or_else(|| {
-        t("os shaders do motor não estão publicados para esta versão", "the engine's shaders are not published for this version").to_owned()
+    let text = t("Baixando os shaders do motor", "Getting the engine's shaders");
+    fetch_zip(SHADER_REPLACE, "shader-replace.zip", "shader-replace", text, post, |_| Ok(()))
+}
+
+/// larp's engine for AMD cards, into `amd\`: its exe and shaders from the release, and
+/// Direct3D 12 beside its exe too (the engine asks Windows for the `D3D12\` beside itself).
+fn fetch_engine_amd(post: &impl Fn(Event)) -> Result<(), String> {
+    let text = t("Baixando o motor para placas AMD", "Getting the engine for AMD cards");
+    fetch_zip(ENGINE_AMD, "engine-amd.zip", "amd", text, post, |dir| {
+        if !(dir.join(settings::AMD_ENGINE_EXE).is_file() && settings::has_shaders(&dir.join("shader-replace"))) {
+            return Err(format!("engine-amd.zip: {}", t("faltam arquivos no pacote", "files missing in the package")));
+        }
+        let ours = launcher_dir()?.join("D3D12");
+        let theirs = dir.join("D3D12");
+        std::fs::create_dir_all(&theirs).map_err(|e| e.to_string())?;
+        std::fs::copy(ours.join("D3D12Core.dll"), theirs.join("D3D12Core.dll")).map_err(|e| format!("D3D12Core.dll: {e}"))?;
+        let _ = std::fs::copy(ours.join("microsoft-d3d12-license.txt"), theirs.join("microsoft-d3d12-license.txt"));
+        Ok(())
+    })
+}
+
+/// Fetches `asset` of the release `text` names (`tag=`, `size=`, `sha256=`), checks it, unpacks
+/// it, lets `finish` complete the folder, stamps it with the tag and puts it in `folder` beside
+/// the launcher (in place of an older one).
+fn fetch_zip(
+    text: &str,
+    asset: &str,
+    folder: &str,
+    phase: &str,
+    post: &impl Fn(Event),
+    finish: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let (tag, size, hash) = release_entry(text).ok_or_else(|| {
+        t("os arquivos do motor não estão publicados para esta versão", "the engine's files are not published for this version").to_owned()
     })?;
-    post(Event::Phase(t("Baixando os shaders do motor", "Getting the engine's shaders").to_owned()));
+    post(Event::Phase(phase.to_owned()));
     let base = launcher_dir()?;
-    let zip = base.join("shader-replace.zip.part");
-    let unpacked = base.join("shader-replace.part");
+    let zip = base.join(format!("{asset}.part"));
+    let unpacked = base.join(format!("{folder}.part"));
     let result = (|| {
-        download(&format!("{RELEASES}/{tag}/shader-replace.zip"), &zip, (0, size), post)?;
+        download(&format!("{RELEASES}/{tag}/{asset}"), &zip, (0, size), post)?;
         if !(std::fs::metadata(&zip).is_ok_and(|m| m.len() == size) && sha256(&zip).is_ok_and(|h| h == hash)) {
-            return Err(format!("shader-replace.zip: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
+            return Err(format!("{asset}: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
         }
         let _ = std::fs::remove_dir_all(&unpacked);
         std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
         quiet(Command::new(system_tool("tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&unpacked))
             .map_err(|e| format!("tar.exe: {e}"))?;
-        // The folder is the launcher's own (a copy without compiled shaders is not one the engine reads).
-        let into = base.join("shader-replace");
+        finish(&unpacked)?;
+        std::fs::write(unpacked.join(STAMP), tag).map_err(|e| e.to_string())?;
+        let into = base.join(folder);
         let _ = std::fs::remove_dir_all(&into);
         std::fs::rename(&unpacked, &into).map_err(|e| e.to_string())
     })();
@@ -550,7 +620,7 @@ CertUtil: ok
     fn the_shader_release_is_read_only_when_complete() {
         let hash = "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0";
         let text = format!("# note\ntag=shaders-1\nsize=123\nsha256={hash}\n");
-        assert_eq!(shader_replace_release(&text), Some(("shaders-1", 123, hash)));
-        assert_eq!(shader_replace_release("tag=\nsize=\nsha256=\n"), None);
+        assert_eq!(release_entry(&text), Some(("shaders-1", 123, hash)));
+        assert_eq!(release_entry("tag=\nsize=\nsha256=\n"), None);
     }
 }

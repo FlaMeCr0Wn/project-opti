@@ -78,6 +78,9 @@
   .tip{position:absolute;top:42px;right:0;white-space:nowrap;background:rgba(30,26,40,.92);padding:5px 10px;border-radius:8px;font-size:12px;
     opacity:0;transform:translateY(-4px);pointer-events:none;transition:.2s var(--ease)}
   .tools button:hover .tip{opacity:1;transform:none}
+  .tools button[hidden]{display:none}
+  /* A newer version on the releases: the update button, its red dot pulsing. */
+  .dot.new{background:#ff3d57}
   .dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px rgba(60,20,80,.6);
     animation:ping 1.8s ease-out infinite}
   @keyframes ping{0%{box-shadow:0 0 0 0 rgba(255,207,92,.7)}100%{box-shadow:0 0 0 9px rgba(255,207,92,0)}}
@@ -342,6 +345,7 @@
   <span class="credit-mark" aria-label="Design do launcher: chzin the creator">design <b>chzin the creator</b></span>
 
   <nav class="tools" aria-label="Ferramentas">
+    <button id="updBtn" hidden aria-label="Atualizar" onclick="update()"><span class="dot new"></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/></svg><span class="tip" id="updTip"></span></button>
     <button id="ctlBtn" aria-label="Controles" onclick="toggleControls()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 6.5h10a4.5 4.5 0 0 1 4.4 3.6l1 5.4a2.7 2.7 0 0 1-4.6 2.4L15.6 16H8.4l-2.2 1.9a2.7 2.7 0 0 1-4.6-2.4l1-5.4A4.5 4.5 0 0 1 7 6.5z"/><path d="M7.5 9.6v3.4M5.8 11.3h3.4"/><circle cx="15.6" cy="10.4" r=".6" fill="currentColor"/><circle cx="17.6" cy="12.4" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Controls">Controles</span></button>
     <button aria-label="Save" onclick="openSaves()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg><span class="tip" data-en="Game save">Save do jogo</span></button>
     <button id="abBtn" aria-label="Leia-me" onclick="toggleAbout()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Read me">Leia-me</span></button>
@@ -578,6 +582,10 @@ function render(){
   // The yellow dot: NVIDIA's shader heap still at the driver's 512 MB.
   const need = S.nvheap === 512;
   $('railDot').hidden = $('navDot').hidden = !need;
+  // The update button (top, first): only with a newer version out; the red dot says so.
+  $('updBtn').hidden = !S.update;
+  $('updBtn').disabled = busy !== 'idle';
+  if (S.update) $('updTip').textContent = L(`Atualizar para a versão ${S.update}`, `Update to version ${S.update}`);
   renderNvHeap();
   // the PC card, top right (the game folder lives in Settings)
   $('cPcV').textContent = pc.gpu ? pc.gpu.replace(/^NVIDIA |^AMD |^Intel\(R\) /, '') + (pc.vram ? ' · ' + Math.round(pc.vram / 1073741824) + ' GB' : '') : '—';
@@ -788,9 +796,10 @@ function aboutHtml(){
   + `<li>${L('Escolha a pasta do jogo (ou arraste-a para a janela).','Pick the game folder (or drop it on the window).')}</li>`
   + `<li>${L('Na engrenagem: console, upscaler, geração de quadros, limite de fps, botões na tela e mouse. Clique em Jogar.','In the gear: console, upscaler, frame generation, frame-rate cap, button prompts and mouse. Press Play.')}</li>`
   + `<li>${L('No primeiro Jogar o launcher baixa o Direct3D 12 da Microsoft e os shaders do motor. Depois o motor compila os pipelines no menu e na tela de loading, com a contagem no topo: demora na primeira vez, depois é rápido.','On the first Play the launcher fetches Microsoft\'s Direct3D 12 and the engine\'s shaders. Then the engine compiles the pipelines at the menu and the loading screen, with a count at the top: slow the first time, quick after.')}</li>`
-  + `<li>${L('Quando sai uma versão nova, o launcher avisa embaixo do Jogar: <b>Atualizar agora</b> baixa e abre a nova (as configurações e o save ficam).','When a new version is out, the launcher says so under Play: <b>Update now</b> fetches and opens it (settings and save stay).')}</li></ol>`
+  + `<li>${L('Quando sai uma versão nova, aparece no alto o botão de atualizar com um ponto vermelho (e o aviso embaixo do Jogar): ele baixa e abre a nova (as configurações e o save ficam).','When a new version is out, the update button shows at the top with a red dot (and the notice under Play): it fetches and opens the new one (settings and save stay).')}</li></ol>`
   + h(L('O que precisa','What you need'))
-  + `<ul><li>${L('Windows 11 e placa com DirectX 12 e ray tracing. 32 GB de RAM recomendado; com menos, deixe um arquivo de paginação grande.','Windows 11 and a DirectX 12 card with ray tracing. 32 GB of RAM recommended; with less, keep a large page file.')}</li>`
+  + `<ul><li>${L('Em placas AMD o launcher baixa o motor feito para elas (a versão AMD do larp); nas outras, o motor vem no próprio exe.','On AMD cards the launcher fetches the engine made for them (larp\'s AMD version); on the others, the engine is in the exe itself.')}</li>`
+  + `<li>${L('Windows 11 e placa com DirectX 12 e ray tracing. 32 GB de RAM recomendado; com menos, deixe um arquivo de paginação grande.','Windows 11 and a DirectX 12 card with ray tracing. 32 GB of RAM recommended; with less, keep a large page file.')}</li>`
   + `<li>${L('"VCRUNTIME140.dll não encontrado": instale o Visual C++ Redistributable x64 da Microsoft.','"VCRUNTIME140.dll not found": install Microsoft\'s Visual C++ Redistributable x64.')}</li>`
   + `<li>${L('Erro 4551 (Controle de Aplicativo): o Controle Inteligente de Aplicativos do Windows bloqueia o jogo; o launcher mostra como desativar.','Error 4551 (Application Control): Windows Smart App Control blocks the game; the launcher shows how to turn it off.')}</li></ul>`
   + h(L('Upscaler e geração de quadros','Upscaling and frame generation'))
