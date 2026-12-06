@@ -51,7 +51,8 @@ function Pack($from, $zip, $txt, $what) {
     $size = (Get-Item $zip).Length
     $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     $lines = @(
-        "# $what (" + (Split-Path $zip -Leaf) + " on this repo's release).",
+        # (In parentheses: PowerShell's comma binds tighter than +.)
+        ("# $what (" + (Split-Path $zip -Leaf) + " on this repo's release)."),
         "# Written by scripts\build-launcher.ps1 -Package; empty: none published.",
         "tag=$FilesTag",
         "size=$size",
