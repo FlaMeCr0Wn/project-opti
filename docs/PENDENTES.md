@@ -29,8 +29,8 @@ PC de medida: Ryzen 7 5800X3D, RTX 3080 Ti 12 GB, 32 GB de RAM, saída 4K.
 
 ## 4. Release
 
-- Publicar a release `shaders-<data>` com o `shader-replace.zip` (`scripts\build-launcher.ps1 -Package`),
-  depois a do `opti-vicity.exe`.
+- Publicar a release `engine-<data>` com o `engine-nvidia.zip` e o `engine-amd.zip`
+  (`scripts\build-launcher.ps1 -Package -AmdTree ...`), depois a do `opti-vicity.exe`.
 
 ## 5. AMD
 

@@ -66,4 +66,4 @@ engine's ray tracing runs on them. They are derived from the game, so rule #1
 would keep them out; the project owner decided to take them in with larp's
 engine (larp's authors gave them for this port), as an exception in
 `xtask/src/policy.rs` (`EXCEPTION_DIRS`). larp's public repository carries the same files; the launcher downloads them compiled
-(`shader-replace.zip`, a release of this repository). Pushing or releasing is the owner's decision.
+(`engine-nvidia.zip` and `engine-amd.zip`, a release of this repository). Pushing or releasing is the owner's decision.

@@ -377,11 +377,11 @@ const D3D12_CORE: (u64, &str) = (4_874_024, "70a6d47d335b4a15180544c01a35b844745
 
 /// The engine's files on a release of this repository, made by `scripts\build-launcher.ps1
 /// -Package`, which writes each one's release tag, size and SHA-256 here:
-/// - `shader-replace.zip`: the compiled replacement shaders of this exe's engine (NVIDIA and the
-///   other cards), into `shader-replace\` beside the launcher;
+/// - `engine-nvidia.zip`: the compiled replacement shaders of this exe's engine (NVIDIA and the
+///   other cards that are not AMD), into `shader-replace\` beside the launcher;
 /// - `engine-amd.zip`: larp's engine for AMD cards (its AMD branch, built as `opti-vicity-amd.exe`)
 ///   with its own shaders, into `amd\`.
-const SHADER_REPLACE: &str = include_str!("../shader-replace.txt");
+const ENGINE_NVIDIA: &str = include_str!("../engine-nvidia.txt");
 const ENGINE_AMD: &str = include_str!("../engine-amd.txt");
 const RELEASES: &str = "https://github.com/FlaMeCr0Wn/project-opti/releases/download";
 /// In a fetched folder, the release tag it came from: a launcher naming another one fetches it again.
@@ -402,7 +402,7 @@ fn shaders_ready() -> bool {
     let Ok(base) = launcher_dir() else { return false };
     let beside = base.join("shader-replace");
     if settings::has_shaders(&beside) {
-        return release_entry(SHADER_REPLACE).is_none_or(|(tag, _, _)| stamped(&beside, tag));
+        return release_entry(ENGINE_NVIDIA).is_none_or(|(tag, _, _)| stamped(&beside, tag));
     }
     settings::shader_replace_dir().is_some()
 }
@@ -484,7 +484,7 @@ fn fetch_d3d12(post: &impl Fn(Event)) -> Result<(), String> {
     result
 }
 
-/// The `tag=`, `size=` and `sha256=` lines of `SHADER_REPLACE` or `ENGINE_AMD`.
+/// The `tag=`, `size=` and `sha256=` lines of `ENGINE_NVIDIA` or `ENGINE_AMD`.
 fn release_entry(text: &str) -> Option<(&str, u64, &str)> {
     let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=').map(str::trim));
     let tag = field("tag").filter(|t| !t.is_empty())?;
@@ -495,7 +495,7 @@ fn release_entry(text: &str) -> Option<(&str, u64, &str)> {
 
 fn fetch_shader_replace(post: &impl Fn(Event)) -> Result<(), String> {
     let text = t("Baixando os shaders do motor", "Getting the engine's shaders");
-    fetch_zip(SHADER_REPLACE, "shader-replace.zip", "shader-replace", text, post, |_| Ok(()))
+    fetch_zip(ENGINE_NVIDIA, "engine-nvidia.zip", "shader-replace", text, post, |_| Ok(()))
 }
 
 /// larp's engine for AMD cards, into `amd\`: its exe and shaders from the release, and
@@ -627,7 +627,7 @@ CertUtil: ok
     #[test]
     fn the_files_this_exe_names_are_empty_or_complete() {
         // A tag written but not read (a line out of place) would leave the launcher without its files.
-        for text in [SHADER_REPLACE, ENGINE_AMD] {
+        for text in [ENGINE_NVIDIA, ENGINE_AMD] {
             let tag = text.lines().find_map(|l| l.trim().strip_prefix("tag="));
             assert_eq!(tag.is_some_and(|t| !t.trim().is_empty()), release_entry(text).is_some(), "{text}");
             assert!(tag.is_some(), "{text}");

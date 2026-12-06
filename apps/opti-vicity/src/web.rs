@@ -1164,13 +1164,6 @@ fn on_page(text: &str) {
             let _ = std::fs::create_dir_all(&logs);
             open("explorer.exe", &format!("\"{}\"", logs.display()));
         }
-        "nvcp" => {
-            // The Store app (current drivers), else the old program.
-            open(
-                "explorer.exe",
-                r"shell:AppsFolder\NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel",
-            );
-        }
         "nvidia" if idle => {
             state(|st| st.busy = Busy::Preparing);
             send_state();

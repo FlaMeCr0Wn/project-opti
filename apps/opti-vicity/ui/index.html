@@ -255,7 +255,6 @@
   .nav button.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--grad)}
   .nav .grow{flex:1}
   .nav .saved{font-size:11px;color:var(--ink3);padding:0 12px 4px}
-  .ndot{width:7px;height:7px;border-radius:50%;background:var(--warn)}
   .pane{overflow:auto;padding:6px 34px 30px 18px}
   .pane::-webkit-scrollbar{width:10px} .pane::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:10px;border:3px solid var(--card)}
   .sec{display:none}.sec.on{display:block;animation:fadeUp .35s var(--ease)}
@@ -350,7 +349,7 @@
     <button aria-label="Save" onclick="openSaves()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg><span class="tip" data-en="Game save">Save do jogo</span></button>
     <button id="abBtn" aria-label="Leia-me" onclick="toggleAbout()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Read me">Leia-me</span></button>
     <button aria-label="Logs" onclick="send('logs')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="tip" data-en="Logs and diagnostics">Logs e diagnóstico</span></button>
-    <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
+    <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
     <span class="vsep"></span>
     <button class="wb" aria-label="Minimizar" onclick="send('win|min')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 7h9"/></svg><span class="tip" data-en="Minimize">Minimizar</span></button>
     <button class="wb close" aria-label="Fechar" onclick="send('win|close')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg><span class="tip" data-en="Close">Fechar</span></button>
@@ -416,7 +415,7 @@
     <div class="nav">
       <button data-s="g" class="on" data-en="General">Geral</button>
       <button data-s="v" data-en="Graphics">Gráficos</button>
-      <button data-s="sh"><span data-en="Shaders">Shaders</span><span class="ndot" id="navDot" hidden></span></button>
+      <button data-s="sh"><span data-en="Shaders">Shaders</span></button>
       <button data-s="c" data-en="Controls">Controles</button>
       <button data-s="d" data-en="Diagnostics">Diagnóstico</button>
       <span class="grow"></span>
@@ -462,7 +461,6 @@
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="The engine compiles every shader and pipeline inside the game: it holds the menu and the loading screen until they are made, with a count at the top. The first time takes a while; after that it is quick.">O motor compila todos os shaders e pipelines dentro do jogo: segura o menu e a tela de loading até ficarem prontos, com a contagem no topo. A primeira vez demora; depois é rápido.</p>
         <div class="row"><div class="t"><b data-en="Clear the shaders">Limpar os shaders</b><span id="cleanS" data-en="Deletes the compiled shaders and pipelines and the graphics driver's cache for the engine, so the next start compiles them again (after a driver update, or when the picture looks wrong). The list of what the game creates stays, so they are still made at the menu. The save is not touched.">Apaga os shaders e pipelines compilados e o cache do driver de vídeo para o motor, para a próxima partida compilar tudo de novo (depois de atualizar o driver, ou quando a imagem parecer errada). A lista do que o jogo cria fica, então tudo continua sendo feito no menu. O save não é tocado.</span></div>
           <button class="btn sm danger" id="cleanBtn" onclick="openClean()" data-en="Clear…">Limpar…</button></div>
-        <div class="note" id="nvNote" hidden></div>
       </div>
       <div class="sec" id="s-c"><h3 data-en="Controls">Controles</h3><p class="lead" data-en="Mouse and keyboard, or a controller.">Mouse e teclado, ou controle.</p>
         <div class="row"><div class="t"><b data-en="Mouse speed">Velocidade do mouse</b><span data-en="Off: controller only">Desligado: só controle</span></div>
@@ -579,9 +577,6 @@ function render(){
     : win ? L('Modo janela · clique para tela cheia','Windowed · click for fullscreen')
     : L('Tela cheia · clique para modo janela','Fullscreen · click for windowed');
   wb.disabled = stopping ? false : busy !== 'idle';
-  // The yellow dot: NVIDIA's shader heap still at the driver's 512 MB.
-  const need = S.nvheap === 512;
-  $('railDot').hidden = $('navDot').hidden = !need;
   // The update button (top, first): only with a newer version out; the red dot says so.
   $('updBtn').hidden = !S.update;
   $('updBtn').disabled = busy !== 'idle';
@@ -630,8 +625,6 @@ function render(){
     el.title = off ? L('Baixe os arquivos dele primeiro','Fetch its files first') : '';
   });
   $('cleanBtn').disabled = busy !== 'idle';
-  const nv = nvNote();
-  $('nvNote').hidden = !nv; $('nvNote').innerHTML = nv;
 }
 // NVIDIA's shader heap for the game (the engine's nv-profile): the driver's 512 MB fills with this
 // game's pipelines and the card drops out (0x887A0005). A change asks Windows for administrator.
@@ -646,14 +639,6 @@ function renderNvHeap(){
     : L(`${mb} MB para o opti vicity (só ele; outros jogos não mudam). Trocar pede confirmação de administrador.`, `${mb} MB for opti vicity (only it; other games do not change). Changing it asks for administrator.`);
 }
 function setNvHeap(v){ if (S && !S.nvheapBusy) send('nvheap|' + v); }
-function nvNote(){
-  if (!S.nvidia) return '';
-  const size = S.dxcache ? ` ${L('Hoje ele ocupa','It takes')} ${gb(S.dxcache)}.` : '';
-  return `<b>${L('Placa NVIDIA: aumente o cache de shaders','NVIDIA card: raise the shader cache size')}</b><br>` +
-    L('O motor grava vários GB de shaders no cache do driver. Se o limite for pequeno, o driver apaga o que foi compilado e o jogo compila tudo de novo no menu.','The engine writes several GB of shaders to the driver\'s cache. If its limit is small the driver deletes what was compiled and the game compiles it all again at the menu.') + size +
-    `<ol><li>${L('Abra o Painel de Controle da NVIDIA','Open the NVIDIA Control Panel')}</li><li>${L('Gerenciar as configurações em 3D → Configurações globais','Manage 3D settings → Global settings')}</li><li>${L('Tamanho do cache do sombreador → <b>100 GB</b> ou <b>Ilimitado</b>','Shader Cache Size → <b>100 GB</b> or <b>Unlimited</b>')}</li></ol>` +
-    `<button class="btn sm" onclick="send('nvcp')">${L('Abrir Painel da NVIDIA','Open NVIDIA Control Panel')}</button>`;
-}
 // RAM in use, under the PC card (`{"t":"ram",...}` every few seconds); hidden
 // while the game runs. Amber, with the heaviest programs, when little is free.
 let R = null;
