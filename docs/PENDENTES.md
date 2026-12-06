@@ -34,8 +34,9 @@ PC de medida: Ryzen 7 5800X3D, RTX 3080 Ti 12 GB, 32 GB de RAM, saída 4K.
 
 ## 5. AMD
 
-- O larp tem a AMD em ramos próprios (`amd-test`, tags `v*-amd`), não no `main`. Ideia: um ramo nosso
-  por fabricante e o launcher baixando o motor que serve para a placa.
+- Feito: o ramo `base-larp-amd` (o `amd-test` do larp) e o launcher baixando o `engine-amd.zip` numa placa AMD.
+- Testar numa placa AMD de verdade: o download do `amd\`, o jogo abrindo e o fps.
+- A cada atualização do larp: mesclar o `main` e o `amd-test` de novo no clone e reaplicar nos dois ramos.
 
 ## 6. Planos grandes
 

@@ -14,7 +14,8 @@ coloque numa pasta própria e abra. O botão **Leia-me** dentro dele tem o resum
 - A release é só o `opti-vicity.exe`: launcher e motor no mesmo arquivo.
 - No primeiro Jogar, o launcher baixa ao lado dele, conferindo tamanho e SHA-256:
   - `D3D12\`: o Direct3D 12 (Agility SDK 1.620.2) do NuGet da Microsoft;
-  - `shader-replace\`: os shaders compilados do motor, de uma release própria deste repositório.
+  - `shader-replace\`: os shaders compilados do motor, de uma release própria deste repositório;
+  - numa placa AMD, `amd\` no lugar: o motor da versão AMD do larp, com os shaders dele (`engine-amd.zip`).
 - DLSS (NVIDIA) e FSR (AMD) vêm dos GitHub da NVIDIA e da AMD, pelos botões do launcher.
 - O motor compila os pipelines no menu e na tela de loading do jogo: demora na primeira vez, depois é rápido.
 - Ao abrir, o launcher procura nas releases daqui uma versão mais nova; "Atualizar agora" baixa, confere e troca

@@ -177,13 +177,51 @@ pub fn cache_dir() -> PathBuf {
     cache
 }
 
-/// larp's replacement shaders (`shaders/replace`, compiled by the build into
-/// `target\shader-replace`; a package keeps them in `shader-replace` beside the exe).
+/// The compiled replacement shaders of the engine that runs: the AMD engine's own in `amd\` when
+/// that one runs ([`amd_engine`]), else this exe's (`shader-replace` beside it, as the launcher
+/// fetches them, or a build's `target\shader-replace` a few folders up).
 pub fn shader_replace_dir() -> Option<PathBuf> {
-    near()
-        .into_iter()
-        .map(|d| d.join("shader-replace"))
-        .find(|d| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "dxil")))
+    if amd_engine().is_some() {
+        return amd_dir().map(|d| d.join("shader-replace"));
+    }
+    near().into_iter().map(|d| d.join("shader-replace")).find(|d| has_shaders(d))
+}
+
+/// Whether `dir` holds compiled shaders.
+pub fn has_shaders(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "dxil"))
+}
+
+/// The folder of the AMD engine beside the launcher (`amd\`: its exe, its shaders and its own
+/// `D3D12\`, as `work::fetch_engine_amd` lays them).
+pub fn amd_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("amd")))
+}
+
+/// The AMD engine's exe in [`amd_dir`].
+pub const AMD_ENGINE_EXE: &str = "opti-vicity-amd.exe";
+
+/// Whether the engine for AMD cards is the one to run: an AMD card ([`amd_card`]) and larp's AMD
+/// build fetched into `amd\` (its exe, shaders and Direct3D 12). Its exe, then.
+pub fn amd_engine() -> Option<PathBuf> {
+    if !amd_card() {
+        return None;
+    }
+    let dir = amd_dir()?;
+    let exe = dir.join(AMD_ENGINE_EXE);
+    (exe.is_file() && has_shaders(&dir.join("shader-replace")) && dir.join(r"D3D12\D3D12Core.dll").is_file()).then_some(exe)
+}
+
+/// Whether the card the engine runs on is AMD's, so the engine made for AMD cards runs (larp keeps
+/// it on a branch of its own). `OPTI_ENGINE=amd` or `nvidia` in the launcher's environment says
+/// which, for a test.
+pub fn amd_card() -> bool {
+    static AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AMD.get_or_init(|| match std::env::var("OPTI_ENGINE").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Ok("amd") => true,
+        Ok("nvidia") => false,
+        _ => first_card().0,
+    })
 }
 
 /// Whether Microsoft's Direct3D 12 runtime is in `D3D12\` beside this exe, where the engine asks
@@ -196,15 +234,15 @@ pub fn d3d12_ready() -> bool {
 }
 
 /// The engine: this exe itself (it runs the engine when given an engine
-/// command; `main::engine_command`). `LARP_ENGINE` names another (a
-/// `larp.exe` under test).
+/// command; `main::engine_command`), or on an AMD card the AMD engine once fetched
+/// ([`amd_engine`]). `LARP_ENGINE` names another (a `larp.exe` under test).
 pub fn engine() -> Option<PathBuf> {
     if let Some(other) = std::env::var_os("LARP_ENGINE").map(PathBuf::from)
         && other.is_file()
     {
         return Some(other);
     }
-    std::env::current_exe().ok()
+    amd_engine().or_else(|| std::env::current_exe().ok())
 }
 
 /// A dump's folder from a dropped or picked path: the folder itself, or the
@@ -422,8 +460,7 @@ pub fn resolved(cfg: &Config) -> (&'static str, String) {
 }
 
 /// The first hardware graphics adapter, the one the engine runs on: whether
-/// it is AMD's, and its own memory in bytes (0 unknown). (Kept for per-card choices to come.)
-#[allow(dead_code)]
+/// it is AMD's, and its own memory in bytes (0 unknown).
 fn first_card() -> (bool, u64) {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
     // SAFETY: DXGI's adapter list, read only.
