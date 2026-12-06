@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[env]
+# Tracy's client (larp-tracy, feature tracy) without call stacks.
+TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+

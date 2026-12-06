@@ -58,3 +58,13 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
 A follow-up commit is not enough. Rewrite history
 (`git filter-repo --path <file> --invert-paths`), force-push, and have
 everyone re-clone.
+
+## larp's replacement shaders (2026-12-05)
+
+`shaders/replace/` holds larp's replacement shaders: HLSL made from the title's
+own programs, with larp's changes, and their `.views` / `.interface` files. The
+engine's ray tracing runs on them. They are derived from the game, so rule #1
+would keep them out; the project owner decided to take them in with larp's
+engine (larp's authors gave them for this port), as an exception in
+`xtask/src/policy.rs` (`EXCEPTION_DIRS`). They stay in the local repository:
+pushing or releasing them is decided apart, before any push.

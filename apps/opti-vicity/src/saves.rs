@@ -4,7 +4,7 @@
 //! write over them, and the launcher knows exactly where they are.
 //!
 //! The engine keeps them at `<data>\<title id>\saves\<user>\<configuration>\`,
-//! one folder per container (see jaxe-hle's xgamesave). The first time,
+//! one folder per container (see larp-hle's xgamesave). The first time,
 //! the saves (and the title's storage, its settings) in the shared folder
 //! are copied here; that folder is only read, never changed.
 //!
@@ -19,18 +19,20 @@ use std::process::Command;
 
 use crate::settings;
 
-/// The engine's only user (jaxe-hle's `xuser::XUID`, as a folder name).
+/// The engine's only user (larp-hle's `xuser::XUID`, as a folder name).
 const USER: &str = "0009000000000001";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Where the engine keeps its data when the launcher starts it (a
-/// `JAXE_DATA_DIR`, or the previous engine's `VICTORY_DATA_DIR`, set by the person wins).
+/// `LARP_DATA_DIR`, or the earlier engines' `JAXE_DATA_DIR` / `VICTORY_DATA_DIR`, set by the person wins).
 pub fn data_dir() -> PathBuf {
     chosen_data_dir().unwrap_or_else(|| settings::local_dir().join("data"))
 }
 
 fn chosen_data_dir() -> Option<PathBuf> {
-    std::env::var_os("JAXE_DATA_DIR")
+    std::env::var_os("LARP_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("JAXE_DATA_DIR"))
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("VICTORY_DATA_DIR"))
         .filter(|v| !v.is_empty())

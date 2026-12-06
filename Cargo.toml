@@ -12,18 +12,17 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# Internal crates
-jaxe-core = { path = "crates/jaxe-core" }
-jaxe-pe = { path = "crates/jaxe-pe" }
-jaxe-loader = { path = "crates/jaxe-loader" }
-jaxe-hle = { path = "crates/jaxe-hle" }
-jaxe-gpu = { path = "crates/jaxe-gpu" }
-jaxe-shader = { path = "crates/jaxe-shader" }
-jaxe-formats = { path = "crates/jaxe-formats" }
-jaxe-pipeline = { path = "crates/jaxe-pipeline" }
-jaxe-game = { path = "crates/jaxe-game" }
-jaxe-menu = { path = "crates/jaxe-menu" }
-jaxe-lua = { path = "crates/jaxe-lua" }
+# Internal crates (larp's engine, since 2026-12-05)
+larp-core = { path = "crates/larp-core" }
+larp-pe = { path = "crates/larp-pe" }
+larp-loader = { path = "crates/larp-loader" }
+larp-hle = { path = "crates/larp-hle" }
+larp-gpu = { path = "crates/larp-gpu" }
+larp-shader = { path = "crates/larp-shader" }
+larp-formats = { path = "crates/larp-formats" }
+larp-pipeline = { path = "crates/larp-pipeline" }
+larp-game = { path = "crates/larp-game" }
+larp-tracy = { path = "crates/larp-tracy" }
 
 # External crates
 anyhow = "1.0.104"
@@ -44,9 +43,11 @@ mimalloc = { version = "0.1.52", default-features = false }
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 tempfile = "3.27.0"
+# x86-64 instruction decoding, for the loader's search of title code (MIT).
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
-# The Lua modding API (`crates/jaxe-lua`): Lua 5.4 built from source (MIT).
+# The Lua modding API (jaxe's, unused by larp): Lua 5.4 built from source (MIT).
 mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
 
 [workspace.lints.rust]
@@ -76,17 +77,23 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
+# Across crates: every title call enters larp-hle and crosses into larp-gpu.
+lto = "thin"
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p jaxe --features diagnostics`),
+# feature (`cargo build --profile diag -p larp --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 
-# jaxe: the build to play with. The diag build's code and switches (the launchers' settings are diagnostics
+# The build to play with. The diag build's code and switches (the launchers' settings are diagnostics
 # switches), optimized across crates: thin LTO and one code generation unit per crate. It takes several minutes to
-# build, so development stays on `diag`. `cargo build --profile play -p jaxe --features diagnostics[,dlss]`.
+# build, so development stays on `diag`. `cargo build --profile play -p larp --features diagnostics[,dlss]`.
 [profile.play]
 inherits = "diag"
 lto = "thin"
 codegen-units = 1
+
+# The profiling build: release code generation plus the `tracy` feature.
+[profile.tracy]
+inherits = "release"

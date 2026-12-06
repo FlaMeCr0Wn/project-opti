@@ -1,26 +1,27 @@
 # From upstream (GPL-3.0-or-later), scripts/get-d3d12.ps1 of v2026.11.27.9.
 # Fetches Microsoft's newer Direct3D 12 runtime (the D3D12 Agility SDK, D3D12Core.dll, from Microsoft's own
 # NuGet package Microsoft.Direct3D.D3D12, about 22 MB) into a D3D12 folder: by default the one beside
-# target\diag\jaxe.exe, the build scripts\play-nvidia.ps1 runs; -To names another. Windows 10's own Direct3D 12
+# target\diag\opti-vicity.exe (larp's engine inside); -To names another. Windows 10's own Direct3D 12
 # stops at shader model 6.5, and every shader the layer translates is 6.6: without this runtime each pipeline is
-# refused and the game closes within seconds. jaxe.exe asks Windows for this runtime (it exports
-# D3D12SDKVersion, set to the version of the file there, and D3D12SDKPath = .\D3D12\); Windows uses it only where
-# its own is older. It is Microsoft's, under Microsoft's
+# refused and the game closes within seconds. The exe asks Windows for this runtime (it exports
+# D3D12SDKVersion = 620, larp's apps\larp\src\agility.rs, and D3D12SDKPath = .\D3D12\): larp makes no device
+# without this exact version there. It is Microsoft's, under Microsoft's
 # licence (saved beside it: read it); this repository does not carry it. The package and the DLL are checked
 # against the SHA-256 of the copies tested, and the DLL against Microsoft's signature.
 param(
-    [string]$Version = '1.614.1',
+    [string]$Version = '1.620.2',
     [string]$To = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $dir = if ($To) { $To } else { Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path 'target\diag\D3D12' }
-# The SHA-256 of the copies tested: D3D12Core.dll 1.614.1.0 first, since launchers take the first hash after
+# The SHA-256 of the copies tested: D3D12Core.dll 1.620.2.0 first (larp v1.1.2's, signed by Microsoft), since launchers take the first hash after
 # that name as the DLL's (VILauncher's "Fix and verify" took the package's and then refused every package).
-$core = '8A23D826B25B4329522FF451CB52B7F2B34D7F2913CFEB878371CE8BD765FE2D'
-# The package it comes in, Microsoft.Direct3D.D3D12 1.614.1.
-$package = '9880AA91602DD51DD6CF7911A2BCA7A2323513B15338573CDE014B3356EEAFF2'
+$core = '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0'
+# The package it comes in, Microsoft.Direct3D.D3D12 1.620.2: not hashed yet (empty: only the DLL's hash and
+# Microsoft's signature are checked).
+$package = ''
 $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$Version/microsoft.direct3d.d3d12.$Version.nupkg"
 
 $target = Join-Path $dir 'D3D12Core.dll'
@@ -39,7 +40,7 @@ try {
         Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
     }
     $hash = (Get-FileHash $part -Algorithm SHA256).Hash
-    if ($hash -ne $package) { throw "the package is not the one this build was tested with (SHA-256 $hash); not kept" }
+    if ($package -and $hash -ne $package) { throw "the package is not the one this build was tested with (SHA-256 $hash); not kept" }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($part)
     try {

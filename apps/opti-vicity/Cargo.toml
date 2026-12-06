@@ -12,17 +12,20 @@ name = "opti-vicity"
 path = "src/main.rs"
 
 [features]
-# DLSS upscaling (jaxe's `dlss` feature): links NVIDIA's loader library from the DLSS SDK
-# (`JAXE_DLSS_SDK`). As jaxe's releases, the exe may go out with it; NVIDIA's DLLs never do (fetched by the launcher).
-dlss = ["jaxe/dlss"]
+# Kept so scripts\build-launcher.ps1 -DlssSdk still builds: larp's engine loads DLSS at run time from
+# the driver's NGX core and NVIDIA's model files (fetched by the launcher, never shipped): nothing is linked.
+dlss = []
+# The engine's debugging build (debug logs, frame capture, the host debug layer): not for playing.
+diagnostics = ["larp/diagnostics"]
 
 [target.'cfg(windows)'.dependencies]
 # The engine, run from this exe (`opti-vicity.exe run …` and its other
-# commands), so one exe ships instead of the launcher and jaxe.exe. With the
-# diagnostics feature (the F1 menu and F3 panel need it) and mimalloc, as
-# jaxe's own build. Its `dlss` feature only through ours above, in builds for
-# one's own use: it links NVIDIA's library, which is not ours to pass on.
-jaxe = { path = "../jaxe", features = ["diagnostics", "mimalloc"] }
+# commands), so one exe ships instead of the launcher and larp.exe. Built as
+# larp's own release is (`cargo build --release -p larp`): without its
+# `diagnostics` feature, whose debug logs and checks on every draw cost frames
+# (2026-12-06: a 305 MB log in one session, against larp's 196 KB). For a
+# debugging build: `cargo build --profile diag -p opti-vicity --features diagnostics`.
+larp = { path = "../larp" }
 anyhow.workspace = true
 webview2-com = "0.39.1"
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dxgi"] }
@@ -32,6 +35,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",

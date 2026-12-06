@@ -133,6 +133,13 @@ fn known_place(place: &str, pt: bool) -> Option<(String, String)> {
 
 /// Explains a run that ended with exit `code`, from its log.
 pub fn explain(log: &str, code: Option<i32>, pt: bool) -> Report {
+    explain_with_heap(log, code, pt, None)
+}
+
+/// [`explain`], knowing NVIDIA's shader heap for the engine (`heap_mb`: its size in MiB, 512 being
+/// the driver's own; none without an NVIDIA driver). A lost device with the heap under 1024 MiB is
+/// put on the heap: this title's pipelines fill the driver's 512 MiB (`0x887A0005`).
+pub fn explain_with_heap(log: &str, code: Option<i32>, pt: bool, heap_mb: Option<u32>) -> Report {
     let log = plain(log);
     let lines: Vec<&str> = log.lines().collect();
     let mut technical: Vec<String> = Vec::new();
@@ -198,16 +205,46 @@ pub fn explain(log: &str, code: Option<i32>, pt: bool) -> Report {
 
     // The graphics card was lost (driver reset, hang or removal).
     if lines.iter().any(|s| s.contains("device-removed data") || s.contains("DXGI_ERROR_DEVICE") || s.contains("device removed")) {
-        if cause.is_none() {
-            cause = Some(l(pt, "a placa de vídeo parou de responder (driver reiniciado)", "the graphics card stopped answering (driver reset)"));
+        match heap_mb {
+            // The driver's default heap: the likely cause, named over the engine's own words.
+            Some(mb) if mb < 1024 => {
+                cause = Some(format!(
+                    "{} {mb} MB{}",
+                    l(
+                        pt,
+                        "a placa de vídeo parou de responder (device removed) com o heap de shaders da NVIDIA em",
+                        "the graphics card stopped answering (device removed) with NVIDIA's shader heap at",
+                    ),
+                    l(pt, ", o padrão do driver, pequeno para os pipelines deste jogo", ", the driver's default, too small for this game's pipelines"),
+                ));
+                advice = Some(l(
+                    pt,
+                    "Em Configurações → Gráficos → Heap de shaders da NVIDIA, escolha 2048 MB (o Windows pede permissão de administrador) e abra o jogo de novo. Se continuar, atualize o driver e desligue a geração de quadros.",
+                    "In Settings → Graphics → NVIDIA shader heap, pick 2048 MB (Windows asks for administrator permission) and start the game again. If it goes on, update the driver and turn frame generation off.",
+                ));
+            }
+            _ => {
+                if cause.is_none() {
+                    cause = Some(l(pt, "a placa de vídeo parou de responder (driver reiniciado)", "the graphics card stopped answering (driver reset)"));
+                }
+                advice.get_or_insert_with(|| match heap_mb {
+                    Some(mb) => format!(
+                        "{} {mb} MB. {}",
+                        l(pt, "O heap de shaders da NVIDIA já está em", "NVIDIA's shader heap is already at"),
+                        l(
+                            pt,
+                            "Atualize o driver da placa, desligue a geração de quadros e tente o Upscaler \"Automático\". Se continuar, mande o game.log (botão Logs).",
+                            "Update the graphics driver, turn frame generation off and try the \"Automatic\" upscaler. If it goes on, send game.log (the Logs button).",
+                        ),
+                    ),
+                    None => l(
+                        pt,
+                        "Atualize o driver da placa, desligue a geração de quadros e tente o Upscaler \"Automático\".",
+                        "Update the graphics driver, turn frame generation off and try the \"Automatic\" upscaler.",
+                    ),
+                });
+            }
         }
-        advice.get_or_insert_with(|| {
-            l(
-                pt,
-                "Atualize o driver da placa, desligue a geração de quadros e tente o Upscaler \"Do jogo\".",
-                "Update the graphics driver, turn frame generation off and try the game's own upscaler.",
-            )
-        });
     }
 
     // Windows' commit limit (the paging file is full).
@@ -402,6 +439,19 @@ mod tests {
         let r = explain(&log.replace("0x8007000E", "0x0"), None, false);
         assert!(r.short.contains("NVIDIA"), "{}", r.short);
     }
+
+    #[test]
+    fn a_lost_device_with_the_default_heap_names_the_heap() {
+        let log = "Error: host GPU failure: host GPU device removed after 1 submissions; device removed: (0x887A0005)\n";
+        let r = explain_with_heap(log, Some(1), true, Some(512));
+        assert!(r.short.contains("heap de shaders") && r.short.contains("512 MB"), "{}", r.short);
+        assert!(r.detail.contains("2048 MB") && r.detail.contains("Heap de shaders da NVIDIA"), "{}", r.detail);
+        assert!(r.detail.contains("device removed after 1 submissions"), "{}", r.detail);
+        let r = explain_with_heap(log, Some(1), true, Some(2048));
+        assert!(r.detail.contains("já está em 2048 MB"), "{}", r.detail);
+        let r = explain_with_heap(log, Some(1), true, None);
+        assert!(!r.detail.contains("heap"), "{}", r.detail);
+    }
 }
 
 #[cfg(test)]
@@ -414,7 +464,8 @@ mod log_file_tests {
         let path = std::env::var("VICTORY_CRASH_LOG").expect("VICTORY_CRASH_LOG");
         let log = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
         let code = std::env::var("VICTORY_CRASH_CODE").ok().and_then(|c| c.parse().ok());
-        let report = super::explain(&log, code, true);
+        let heap = std::env::var("VICTORY_CRASH_HEAP").ok().and_then(|h| h.parse().ok());
+        let report = super::explain_with_heap(&log, code, true, heap);
         println!("STATUS: {}\n---\n{}", report.short, report.detail);
     }
 }

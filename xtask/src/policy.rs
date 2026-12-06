@@ -18,6 +18,8 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
     // opti-vicity: the launcher's page and our own brand drawings (docs/brand).
     "html", "svg",
+    // larp's engine (2026-12-05): its memory allocator's C++ (D3D12 Memory Allocator, MIT).
+    "h", "cpp",
 ];
 /// opti-vicity: binary files of our own, by exact path: the launcher's icon (drawn from
 /// docs/brand/opti-vicity-icon.svg). Only the size limit applies to them.
@@ -26,7 +28,7 @@ const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
-    ".jaxe-root",
+    ".larp-root",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
@@ -36,14 +38,22 @@ const ALLOWED_NAMES: &[&str] = &[
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/jaxe-formats/src/bcpack-tables.bin",
+        "crates/larp-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
     ),
     (
-        "crates/jaxe-gpu/src/indirect/amplify_dxil.rs",
-        "jaxe's own amplification shader (its amplify.hlsl) compiled by DXC into a byte array: no title code (opti-vicity, 2026-12-02)",
+        "apps/larp/src/hud_virtual.rs",
+        "larp's own list of the places in the title's code its HUD redirection patches (offsets, as its other hooks name them): no bytes of the title (larp v1.1.8, 2026-12-06)",
     ),
 ];
+
+/// Folders explicitly exempted, with a reason: every file under one passes.
+const EXCEPTION_DIRS: &[(&str, &str)] = &[(
+    "shaders/replace/",
+    "larp's replacement shaders (HLSL from the title's programs, with larp's changes, and their .views / .interface \
+     binding files): the engine's ray tracing runs on them. The owner's decision (2026-12-05): larp's authors gave \
+     them for this port. Kept local; publishing them is decided apart (docs/asset-policy.md)",
+)];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
@@ -64,7 +74,7 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
+        if EXCEPTIONS.iter().any(|(p, _)| p == path) || EXCEPTION_DIRS.iter().any(|(d, _)| path.starts_with(d)) {
             continue;
         }
         let content = if staged {

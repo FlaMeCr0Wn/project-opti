@@ -1,6 +1,7 @@
-//! The launcher's work off the window's thread: shaders and pipelines made
-//! ahead (with progress from the counts jaxe's `shaders` and `warm` print),
-//! then the game itself. Everything it learns goes to the window as [`Event`]s.
+//! The launcher's work off the window's thread: the game itself. (larp's engine
+//! makes every pipeline in the game, holding it at its menu and loading screen
+//! with a count at the top, so the launcher prepares nothing ahead: jaxe's
+//! `shaders` / `warm` steps below stay for when an ahead step comes back.) Everything it learns goes to the window as [`Event`]s.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -75,6 +76,19 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         let _driver = crate::drivercache::Watch::new();
         // The first run for this engine is always the full preparation
         // (`crate::preload`), from the release's seed book if the cache has none.
+        // larp makes its pipelines in the game: no preparing step, no first-load session.
+        if ENGINE_MAKES_PIPELINES_IN_GAME {
+            post(Event::Prepared { recorded_none: false });
+            if plan.run {
+                crate::preload::warm_files(&plan.game, &plan.cache, &post);
+                if STOPPED.load(Ordering::Relaxed) {
+                    post(Event::Failed(STOPPED_TEXT.into()));
+                    return;
+                }
+                run(&plan, &post);
+            }
+            return;
+        }
         let first = !crate::preload::first_run_done(&plan.engine, &plan.cache);
         if first {
             crate::preload::seed_book(&plan.cache);
@@ -128,9 +142,12 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     });
 }
 
-/// The engine with the game's environment: inherited `JAXE_*` variables (and
-/// the previous engine's `VICTORY_*`, which jaxe reads as `JAXE_*`) are
-/// dropped, the launcher's set put in (where saves go among them,
+/// larp's engine makes every pipeline in the game (its menu and loading screen
+/// wait for them), so nothing is prepared ahead.
+const ENGINE_MAKES_PIPELINES_IN_GAME: bool = true;
+
+/// The engine with the game's environment: inherited `LARP_*` variables (and
+/// the earlier engines' `JAXE_*` and `VICTORY_*`) are dropped, the launcher's set put in (where saves go among them,
 /// `saves::data_dir`, which takes a data folder the person set).
 fn engine(plan: &Plan) -> Command {
     engine_command(&plan.engine, &plan.game, &plan.cfg, &plan.cache)
@@ -140,7 +157,7 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
     let mut cmd = Command::new(engine);
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
-        if name.starts_with("JAXE_") || name.starts_with("VICTORY_") {
+        if name.starts_with("LARP_") || name.starts_with("JAXE_") || name.starts_with("VICTORY_") {
             cmd.env_remove(&key);
         }
     }
@@ -356,7 +373,7 @@ pub fn stop() {
 /// None before a first session (nothing written down) or when the engine
 /// cannot say (`warm --count`, which jaxe's `warm` got from us).
 pub fn shaders_left(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Option<(u64, u64)> {
-    if !cache.join(r"pipelines\known-pipelines.bin").is_file() {
+    if ENGINE_MAKES_PIPELINES_IN_GAME || !cache.join(r"pipelines\known-pipelines.bin").is_file() {
         return None;
     }
     let out = engine_command(engine, game, cfg, cache)
@@ -508,6 +525,7 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
     // (`crate::preload::learn`), while there is no plan yet.
     let trace = crate::preload::wants_trace(&plan.game).then(crate::preload::trace_file);
     if let Some(trace) = &trace {
+        // (larp has no DirectStorage read log yet: the preload learns nothing from this run.)
         cmd.env("JAXE_DSTORAGE_LOG", trace);
     }
     cmd.arg("run")
@@ -557,7 +575,13 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
         if blocked_by_app_control(&log) {
             post(Event::Blocked);
         } else {
-            let report = crate::crash::explain(&log, code, settings::portuguese());
+            // NVIDIA's shader heap for the engine's exe (512 MiB when no profile sets it).
+            let heap_mb = plan
+                .engine
+                .file_name()
+                .and_then(|n| larp::nvprofile::query_heap_mb(&n.to_string_lossy()))
+                .map(|mb| mb.unwrap_or(512));
+            let report = crate::crash::explain_with_heap(&log, code, settings::portuguese(), heap_mb);
             settings::remember_left_out(&plan.cache, &report.leave_out);
             post(Event::Crashed(report));
         }
@@ -641,27 +665,22 @@ mod tests {
     }
 }
 
-/// NVIDIA's Streamline SDK release whose DLSS files are fetched.
-const STREAMLINE_TAG: &str = "v2.14.16";
-/// What the game loads: Streamline's interposer and plugins, DLSS and the frame generation model.
-const NVIDIA_DLLS: [&str; 8] = [
-    "sl.interposer.dll",
-    "sl.common.dll",
-    "sl.dlss.dll",
-    "sl.dlss_g.dll",
-    "sl.reflex.dll",
-    "sl.pcl.dll",
-    "nvngx_dlss.dll",
-    "nvngx_dlssg.dll",
+/// NVIDIA's DLSS SDK release whose files are fetched: the version larp's package carries in
+/// `bin\dlss` (310.9.16), from NVIDIA's own GitHub (NVIDIA/DLSS).
+const DLSS_TAG: &str = "v310.9.16";
+/// What larp loads from `dlss\` (`LARP_DLSS_PATH`; DLSS's core comes from the driver): DLSS and
+/// its frame generation model, each with its size and SHA-256 in that release (the same bytes as
+/// larp's package's). Its `nvngx_dlssd.dll` (ray reconstruction) is not used by larp.
+const NVIDIA_DLLS: [(&str, u64, &str); 2] = [
+    ("nvngx_dlss.dll", 58_956_912, "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
+    ("nvngx_dlssg.dll", 7_506_544, "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"),
 ];
 
-/// Fetches NVIDIA's Streamline SDK from NVIDIA's own GitHub release with
-/// Windows' `curl.exe`, takes the DLSS files and their licences out with
-/// Windows' `tar.exe`, and keeps them in `nvidia-sdk\Streamline\bin\x64`
-/// beside the launcher (where `settings::streamline_dir` looks). They are
-/// NVIDIA's, under NVIDIA's licences, so opti-vicity does not ship them.
-/// (Done here rather than by a script: a download script in the package made
-/// Defender's machine-learning model call the zip a trojan.)
+/// Fetches NVIDIA's DLSS files from NVIDIA's own GitHub with Windows' `curl.exe`, checks each
+/// one's size and SHA-256, and keeps them in `dlss\` beside the launcher (larp's layout, where
+/// `settings::dlss_dir` looks), with NVIDIA's licence. They are NVIDIA's, under NVIDIA's
+/// licence, so opti-vicity does not ship them. (Done here rather than by a script: a download
+/// script in the package made Defender's machine-learning model call the zip a trojan.)
 pub fn get_nvidia(post: impl Fn(Event) + Send + 'static) {
     std::thread::spawn(move || post(Event::NvidiaFetched(fetch_nvidia(&post))));
 }
@@ -752,23 +771,55 @@ fn sha256_of_certutil(out: &str) -> Option<String> {
 }
 
 fn fetch_amd(post: &impl Fn(Event)) -> Result<(), String> {
+    post(Event::Phase(t("Baixando o AMD FSR do GitHub da AMD", "Getting AMD FSR from AMD's GitHub").to_owned()));
+    let raw = |file: &str| format!("https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/{FIDELITYFX_TAG}/{file}");
+    fetch_checked(
+        "fidelityfx",
+        &AMD_DLLS,
+        |name| raw(&format!("Kits/FidelityFX/signedbin/{name}")),
+        ("license.md", raw("Kits/FidelityFX/docs/license.md")),
+        post,
+    )
+}
+
+fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
+    post(Event::Phase(t("Baixando os arquivos do DLSS do GitHub da NVIDIA", "Getting the DLSS files from NVIDIA's GitHub").to_owned()));
+    let raw = |file: &str| format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS_TAG}/{file}");
+    fetch_checked(
+        "dlss",
+        &NVIDIA_DLLS,
+        |name| raw(&format!("lib/Windows_x86_64/rel/{name}")),
+        ("LICENSE.txt", raw("LICENSE.txt")),
+        post,
+    )
+}
+
+/// Fetches `files` (name, size, SHA-256) into `folder` beside the launcher, each from
+/// `url_of(name)`, keeping the ones already there with the right bytes; a file whose size or hash
+/// is not the one expected is refused. Then the vendor's licence (`licence`: its name and URL),
+/// if it is not there yet (the files are kept even if that fails).
+fn fetch_checked(
+    folder: &str,
+    files: &[(&str, u64, &str)],
+    url_of: impl Fn(&str) -> String,
+    licence: (&str, String),
+    post: &impl Fn(Event),
+) -> Result<(), String> {
     let base = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|p| p.to_path_buf()))
         .ok_or("no launcher folder")?;
-    let into = base.join("fidelityfx");
+    let into = base.join(folder);
     std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
-    post(Event::Phase(t("Baixando o AMD FSR do GitHub da AMD", "Getting AMD FSR from AMD's GitHub").to_owned()));
     post(Event::Progress { done: 0, total: 0 });
-    let raw = |file: &str| format!("https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/{FIDELITYFX_TAG}/{file}");
-    let total: u64 = AMD_DLLS.iter().map(|&(_, size, _)| size).sum();
+    let total: u64 = files.iter().map(|&(_, size, _)| size).sum();
     let mut before = 0;
-    for (name, size, hash) in AMD_DLLS {
+    for &(name, size, hash) in files {
         let file = into.join(name);
         let good = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == size) && sha256(p).is_ok_and(|h| h == hash);
         if !good(&file) {
             let part = into.join(format!("{name}.part"));
-            download(&raw(&format!("Kits/FidelityFX/signedbin/{name}")), &part, (before, total), post)?;
+            download(&url_of(name), &part, (before, total), post)?;
             if !good(&part) {
                 let _ = std::fs::remove_file(&part);
                 return Err(format!("{name}: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
@@ -777,95 +828,10 @@ fn fetch_amd(post: &impl Fn(Event)) -> Result<(), String> {
         }
         before += size;
     }
-    // AMD's licence beside them (MIT); the DLLs are there even if it fails.
-    let licence = into.join("license.md");
+    let (name, url) = licence;
+    let licence = into.join(name);
     if !licence.is_file() {
-        let _ = download(&raw("Kits/FidelityFX/docs/license.md"), &licence, (total, total), post);
-    }
-    Ok(())
-}
-
-fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
-    let base = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
-        .ok_or("no launcher folder")?;
-    let sdk = base.join("nvidia-sdk");
-    let into = sdk.join(r"Streamline\bin\x64");
-    std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
-    let url = format!(
-        "https://github.com/NVIDIA-RTX/Streamline/releases/download/{STREAMLINE_TAG}/streamline-sdk-{STREAMLINE_TAG}.zip"
-    );
-    let zip = sdk.join(format!("streamline-sdk-{STREAMLINE_TAG}.zip"));
-    let part = sdk.join("download.part");
-    post(Event::Phase(t("Baixando os arquivos do DLSS da NVIDIA", "Getting the DLSS files from NVIDIA").to_owned()));
-    post(Event::Progress { done: 0, total: 0 });
-    let curl = system_tool("curl.exe");
-    // The size, for the bar (the last Content-Length after the redirects).
-    let total = quiet(Command::new(&curl).args(["--location", "--silent", "--head", &url]))
-        .ok()
-        .and_then(|h| {
-            h.lines()
-                .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned()))
-                .filter_map(|v| v.parse::<u64>().ok())
-                .next_back()
-        })
-        .unwrap_or(0);
-    if !zip.is_file() {
-        download(&url, &part, (0, total), post)?;
-        std::fs::rename(&part, &zip).map_err(|e| e.to_string())?;
-    }
-    post(Event::Phase(t("Extraindo os arquivos do DLSS", "Unpacking the DLSS files").to_owned()));
-    post(Event::Progress { done: 0, total: 0 });
-    let unpacked = sdk.join("unpacked");
-    let _ = std::fs::remove_dir_all(&unpacked);
-    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-    quiet(
-        Command::new(system_tool("tar.exe"))
-            .arg("-xf")
-            .arg(&zip)
-            .arg("-C")
-            .arg(&unpacked)
-            .args(["--include", "*bin/x64/*", "--include", "*license*"]),
-    )
-    .map_err(|e| format!("tar.exe: {e}"))?;
-    take_nvidia_files(&unpacked, &sdk.join("Streamline"))?;
-    let _ = std::fs::remove_dir_all(&unpacked);
-    let missing: Vec<&str> = NVIDIA_DLLS.iter().copied().filter(|d| !into.join(d).is_file()).collect();
-    if !missing.is_empty() {
-        return Err(format!("{} {}", t("faltando no pacote da NVIDIA:", "missing from NVIDIA's package:"), missing.join(", ")));
-    }
-    let _ = std::fs::remove_file(&zip);
-    Ok(())
-}
-
-/// From NVIDIA's unpacked SDK under `unpacked`: the release's own `bin\x64` files the game
-/// loads and their licences into `streamline\bin\x64` (not the development builds), and the
-/// SDK's top `license.txt` into `streamline`.
-fn take_nvidia_files(unpacked: &std::path::Path, streamline: &std::path::Path) -> Result<(), String> {
-    let into = streamline.join(r"bin\x64");
-    std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
-    let mut stack = vec![unpacked.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        // Where it lies in the SDK (the folders above it are the person's own).
-        let inside = dir.strip_prefix(unpacked).unwrap_or(&dir).to_path_buf();
-        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if path.is_dir() {
-                if name != "development" {
-                    stack.push(path);
-                }
-                continue;
-            }
-            if inside.ends_with(r"bin\x64") {
-                if NVIDIA_DLLS.iter().any(|d| d.eq_ignore_ascii_case(&name)) || name.contains("license") {
-                    std::fs::copy(&path, into.join(entry.file_name())).map_err(|e| e.to_string())?;
-                }
-            } else if name == "license.txt" && inside.components().count() <= 1 {
-                std::fs::copy(&path, streamline.join("license.txt")).map_err(|e| e.to_string())?;
-            }
-        }
+        let _ = download(&url, &licence, (total, total), post);
     }
     Ok(())
 }
@@ -909,28 +875,5 @@ CertUtil: ok
 ")).as_deref(), Some(hash));
         assert_eq!(sha256_of_certutil("CertUtil: -hashfile command FAILED: 0x80070002
 "), None);
-    }
-
-    #[test]
-    fn nvidia_files_are_taken_from_the_release_folder_only() {
-        let root = std::env::temp_dir().join(format!("opti-vicity-sl-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        // A folder of the person's own named like the SDK's ("bin") above it.
-        let unpacked = root.join(r"bin\unpacked");
-        let top = unpacked.join("streamline-sdk-v2.14.16");
-        std::fs::create_dir_all(top.join(r"bin\x64\development")).unwrap();
-        for dll in NVIDIA_DLLS.iter().chain(&["nvngx_dlss.license.txt", "other.dll"]) {
-            std::fs::write(top.join(r"bin\x64").join(dll), "release").unwrap();
-            std::fs::write(top.join(r"bin\x64\development").join(dll), "development").unwrap();
-        }
-        std::fs::write(top.join("license.txt"), "licence").unwrap();
-        let streamline = root.join(r"nvidia-sdk\Streamline");
-        take_nvidia_files(&unpacked, &streamline).unwrap();
-        for dll in NVIDIA_DLLS.iter().chain(&["nvngx_dlss.license.txt"]) {
-            assert_eq!(std::fs::read_to_string(streamline.join(r"bin\x64").join(dll)).unwrap(), "release");
-        }
-        assert!(!streamline.join(r"bin\x64\other.dll").exists());
-        assert_eq!(std::fs::read_to_string(streamline.join("license.txt")).unwrap(), "licence");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

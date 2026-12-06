@@ -33,12 +33,10 @@ mod work;
 fn main() {
     // The engine lives in this exe: run with an engine command (as the
     // launcher starts it, and as the engine starts itself again) it is the
-    // engine, the same as `jaxe.exe` with those arguments (and its audio
-    // recorder, started again with no arguments but `JAXE_AUDIO_CAPTURE_OF`).
-    if engine_command(std::env::args_os().nth(1).as_deref())
-        || std::env::var_os("JAXE_AUDIO_CAPTURE_OF").is_some()
-    {
-        std::process::exit(match jaxe::main() {
+    // engine, the same as `larp.exe` with those arguments (larp's engine since
+    // 2026-12-05, jaxe's before).
+    if engine_command(std::env::args_os().nth(1).as_deref()) {
+        std::process::exit(match larp::main() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("Error: {e:?}");
@@ -46,8 +44,13 @@ fn main() {
             }
         });
     }
+    // One launcher at a time: a second start brings the first one's window up
+    // and ends (on 2026-12-06 something started over a hundred at once).
+    if !single_instance() {
+        return;
+    }
     // The launcher's window is DPI-aware; the engine's (above) is not, as
-    // `jaxe.exe` is not (its window's size and the title's input are
+    // `larp.exe` is not (its window's size and the title's input are
     // in unscaled pixels). So it is set here, not in the manifest.
     // SAFETY: a plain call, before any window.
     unsafe {
@@ -64,6 +67,79 @@ fn main() {
 /// Whether the first argument is one of the engine's (anything but none
 /// and the launcher's own `--play` / `--game`).
 #[cfg(windows)]
+/// True for the first launcher; in a second one, writes down who started it
+/// (`logs\launcher-starts.log`: its parent's id and program), brings the
+/// first one's window up and returns false. The mutex lives for the process.
+#[cfg(windows)]
+fn single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let name = wide("Local\\opti-vicity-launcher");
+    // SAFETY: a named mutex, kept (never closed) for the life of the process.
+    let first = unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        !(handle.is_null() || GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if first {
+        return true;
+    }
+    let (parent, program) = parent_process();
+    let line = format!(
+        "{} second launcher stopped: pid {} parent {parent} ({program}) args {:?}\n",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        std::process::id(),
+        std::env::args().skip(1).collect::<Vec<_>>(),
+    );
+    let logs = settings::logs_dir();
+    let _ = std::fs::create_dir_all(&logs);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("launcher-starts.log")) {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+    let class = wide("OptiVicityPage");
+    // SAFETY: plain window calls on a window found by its class.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+    false
+}
+
+/// This process' parent: its id and program name (0 and "?" if not found).
+#[cfg(windows)]
+fn parent_process() -> (u32, String) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let me = std::process::id();
+    let mut entries = Vec::new();
+    // SAFETY: a process snapshot read into our own struct, then closed.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return (0, "?".into());
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            entries.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    let parent = entries.iter().find(|(pid, _, _)| *pid == me).map_or(0, |(_, parent, _)| *parent);
+    let program = entries.iter().find(|(pid, _, _)| *pid == parent).map_or_else(|| "?".into(), |(_, _, n)| n.clone());
+    (parent, program)
+}
+
 fn engine_command(first: Option<&std::ffi::OsStr>) -> bool {
     first.is_some_and(|a| a != "--play" && a != "--game")
 }
@@ -158,7 +234,7 @@ mod ui {
 
     /// The upscaler list: (setting, Portuguese, English).
     const UPSCALERS: [(&str, &str, &str); 3] = [
-        ("game", "Do jogo (FSR do console)", "The game's (console FSR)"),
+        ("game", "Automático (DLSS, senão FSR)", "Automatic (DLSS, else FSR)"),
         ("fsr", "AMD FSR 3.1 (qualquer placa)", "AMD FSR 3.1 (any card)"),
         ("dlss", "NVIDIA DLSS (RTX)", "NVIDIA DLSS (RTX)"),
     ];
@@ -817,7 +893,7 @@ mod ui {
             SendMessageW(h(c.scale), CB_SETCURSEL, at(&SCALES, &cfg.render_scale), 0);
             SendMessageW(h(c.framegen), CB_SETCURSEL, at(&FRAMEGENS, &cfg.framegen), 0);
         }
-        let nvidia = settings::streamline_dir().is_some();
+        let nvidia = settings::dlss_dir().is_some();
         set_text(
             c.nvidia,
             if nvidia {

@@ -123,6 +123,11 @@ struct State {
     importing: bool,
     /// The cache being deleted (play and prepare wait).
     clearing: bool,
+    /// NVIDIA's shader heap for this exe, MiB (512: the driver's own); None without an NVIDIA
+    /// driver or before it is read ([`nv_heap_info`]).
+    nvheap: Option<u32>,
+    /// A change of it waiting on the elevated `nv-profile` ([`set_nv_heap`]).
+    nvheap_busy: bool,
 }
 
 #[derive(Default, Clone)]
@@ -211,6 +216,8 @@ pub fn main() -> bool {
         pc: pc(),
         importing: false,
         clearing: false,
+        nvheap: None,
+        nvheap_busy: false,
     });
 
     // SAFETY: plain Win32 set-up and our window procedure.
@@ -622,7 +629,7 @@ fn send_state() {
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
                 r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{},"world_detail":{},"picture":{},"ray_tracing":{},"reflex":{},"motion_blur":{},"windowed":{},"prepare_cpu":{}}},"dlssBuilt":{},"#,
-                r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
+                r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"nvheap":{},"nvheapBusy":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
             if settings::portuguese() { "pt" } else { "en" },
@@ -649,7 +656,7 @@ fn send_state() {
             c.windowed,
             esc(&c.prepare_cpu),
             settings::DLSS_BUILT,
-            settings::streamline_dir().is_some(),
+            settings::dlss_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
             shaders,
             st.counting,
@@ -659,6 +666,8 @@ fn send_state() {
             no_ask(st),
             st.nvidia,
             st.dxcache.map_or("null".into(), |b| b.to_string()),
+            st.nvheap.map_or("null".into(), |mb| mb.to_string()),
+            st.nvheap_busy,
             esc(&st.pc.gpu),
             esc(&st.pc.cpu),
             st.pc.vram,
@@ -772,6 +781,87 @@ fn leftovers() -> Vec<PathBuf> {
     out
 }
 
+/// This exe's file name, as NVIDIA's driver profiles name programs.
+fn own_exe_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "opti-vicity.exe".into())
+}
+
+/// Reads NVIDIA's shader heap for this exe (larp's `nv-profile`, through the driver's profiles;
+/// no administrator needed) into the state, off the window's thread. The driver's default heap
+/// (512 MiB) fills with this title's pipelines and loses the device (`0x887A0005`).
+fn nv_heap_info() {
+    std::thread::spawn(|| {
+        let heap = larp::nvprofile::query_heap_mb(&own_exe_name()).map(|mb| mb.unwrap_or(512));
+        on_window(move || {
+            state(|st| st.nvheap = heap);
+            send_state();
+        });
+    });
+}
+
+/// Sets NVIDIA's shader heap to `mb` (1024 or 2048), or with 0 removes larp's profile (the
+/// driver's own again): this exe run again as administrator (`nv-profile --mb` / `--remove`;
+/// Windows asks the person), for this exe and larp.exe. Then read again.
+fn set_nv_heap(mb: u32) {
+    state(|st| st.nvheap_busy = true);
+    send_state();
+    std::thread::spawn(move || {
+        let params = if mb == 0 { "nv-profile --remove".to_owned() } else { format!("nv-profile --mb {mb}") };
+        let result = run_elevated(&params);
+        on_window(move || {
+            state(|st| st.nvheap_busy = false);
+            match result {
+                Ok(0) | Err(None) => {}
+                Ok(code) => send_alert(
+                    t("Heap de shaders não alterado", "Shader heap not changed"),
+                    &format!("{} {code}.", t("O nv-profile terminou com o código", "nv-profile ended with code")),
+                ),
+                Err(Some(why)) => send_alert(t("Heap de shaders não alterado", "Shader heap not changed"), &why),
+            }
+            nv_heap_info();
+        });
+    });
+}
+
+/// Runs this exe with `params` as administrator (Windows' consent prompt), hidden, and waits:
+/// its exit code; `Err(None)` when the person declined the prompt.
+fn run_elevated(params: &str) -> Result<u32, Option<String>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let exe = std::env::current_exe().map_err(|e| Some(e.to_string()))?;
+    let (verb, file, params) = (wide("runas"), wide(&exe.display().to_string()), wide(params));
+    // SAFETY: a plain struct of pointers and numbers, zero being "none" for each.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.hwnd = window();
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    // SAFETY: the strings outlive the call; the process handle is ours to wait on and close.
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            let error = GetLastError();
+            // ERROR_CANCELLED: the consent prompt was declined.
+            return Err((error != 1223).then(|| format!("ShellExecuteExW: {error}")));
+        }
+        if info.hProcess.is_null() {
+            return Ok(0);
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Ok(code)
+    }
+}
+
 /// How much [`leftovers`] holds (`{"t":"leftovers","bytes":...}`), measured off the window's
 /// thread: the page offers to delete it when it is worth it.
 fn leftovers_info() {
@@ -862,8 +952,8 @@ fn clear_cache(nvidia: bool) {
                 freed as f64 / f64::from(1 << 30)
             );
             text += t(
-                "\n\nNa próxima vez que jogar, o jogo carrega tudo do zero, como na primeira vez.",
-                "\n\nThe next time you play, the game loads everything from scratch, as the first time.",
+                "\n\nNa próxima vez que jogar, os shaders são compilados de novo, no menu e na tela de loading (a primeira vez demora).",
+                "\n\nThe next time you play, the shaders are compiled again, at the menu and the loading screen (the first time takes a while).",
             );
             if left_cache + left_driver > 0 {
                 text += &format!(
@@ -885,30 +975,18 @@ fn clear_cache(nvidia: bool) {
 
 /// Deletes what is inside `dir` (not `dir` itself), going on past files in
 /// use; the bytes that stayed.
-/// What a clean test keeps. The book of what the title creates (`pipelines\known-*.bin`): no
-/// cache but the game's own code, written while it loads. Prepare reads it to compile every
-/// pipeline; without it Prepare has nothing to compile until a session. And the list of the static samplers the game made, in the order the
-/// engine lays them out (`jaxe_gpu::pipeline::places`). A compiled pipeline holds its samplers'
-/// places, so a Prepare without the list compiles pipelines the game then makes again
-/// (2026-12-03, after a clean: 1,856 made in the game, 4 minutes at 1-2 fps). And the list of the
-/// pipelines drawn with under the console's sample mask: their masked variants are in no book, so
-/// Prepare makes them from that list (the first session after a clean compiled all 244 in play,
-/// 2026-12-05).
-const KEPT: [&str; 4] = ["known-shaders.bin", "known-pipelines.bin", "static-samplers.txt", "masked-pipelines.txt"];
+/// What clearing the shaders keeps: larp's list of every pipeline the title creates
+/// (`larp_gpu::pipeline::created`: the creations, their shaders' containers, and the quad mask
+/// variants a draw asked for). The next start makes each from it while the menu and the loading
+/// screen hold; without it the title's ~23,500 world pipelines would be compiled in the 23 s it
+/// gives them, and the rest in play. And the pipelines draws asked for (larp v1.1.11,
+/// `drawn-pipelines.txt`), which it keeps resident from the start instead of releasing them.
+const KEPT: [&str; 4] = ["created-pipelines.bin", "created-shaders.bin", "quad-pipelines.txt", "drawn-pipelines.txt"];
 
-/// Empties the launcher's cache for a clean test, all but the book and the samplers' list ([`KEPT`]).
-/// Bytes it could not remove.
+/// Empties the launcher's cache (clearing the shaders), all but the list of what the title
+/// creates ([`KEPT`]). Bytes it could not remove.
 fn remove_cache(cache: &Path) -> u64 {
     let pipelines = cache.join("pipelines");
-    // An engine from before the masked list marked those in the early list (`<key>+mask`), which goes.
-    if !pipelines.join("masked-pipelines.txt").exists()
-        && let Ok(early) = std::fs::read_to_string(pipelines.join("early-pipelines.txt"))
-    {
-        let masked: Vec<&str> = early.lines().filter_map(|l| l.trim().strip_suffix("+mask")).collect();
-        if !masked.is_empty() {
-            let _ = std::fs::write(pipelines.join("masked-pipelines.txt"), masked.join("\n"));
-        }
-    }
     // (One folder a call: two at once must not move each other's files.)
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1047,6 +1125,7 @@ fn on_page(text: &str) {
             watch_ram();
             fetch_video();
             leftovers_info();
+            nv_heap_info();
         }
         // The licence travels inside the exe (no LICENSE file ships beside it).
         "license" => send(&format!(r#"{{"t":"license","text":{}}}"#, esc(include_str!("../../../LICENSE")))),
@@ -1086,6 +1165,10 @@ fn on_page(text: &str) {
         "cacheclear" if idle => clear_cache(parts.next() == Some("1")),
         "leftoversclear" if idle => clear_leftovers(),
         "savefresh" if idle => fresh_save(),
+        "nvheap" => match parts.next().and_then(|v| v.parse::<u32>().ok()) {
+            Some(mb @ (0 | 1024 | 2048)) if !state(|st| st.nvheap_busy) => set_nv_heap(mb),
+            _ => {}
+        },
         "savedrop" => match parts.next() {
             Some(path) if idle => import_archive(PathBuf::from(path)),
             Some(_) => send_alert(
@@ -1536,7 +1619,7 @@ fn fresh_save() {
             t("Nenhum save para mover", "No save to move"),
             t("Não há progresso salvo: o jogo já vai começar do início.", "There is no saved progress: the game already starts from the beginning."),
         ),
-        Err(why) => send_alert(t("Não foi possível começar do zero", "Could not start over"), &why),
+        Err(why) => send_alert(t("Não foi possível começar um novo jogo", "Could not start a new game"), &why),
     }
     send_saves();
 }
@@ -1754,14 +1837,15 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_test_keeps_the_book_of_pipelines() {
+    fn clearing_the_shaders_keeps_the_list_of_what_the_game_creates() {
         let dir = std::env::temp_dir().join(format!("opti-clean-book-{}", std::process::id()));
         let pipelines = dir.join("pipelines");
         std::fs::create_dir_all(dir.join("shaders")).unwrap();
-        std::fs::create_dir_all(&pipelines).unwrap();
-        for name in KEPT.iter().chain(&["host-pipelines.bin", "warm-done.txt"]) {
+        std::fs::create_dir_all(pipelines.join("blobs")).unwrap();
+        for name in KEPT {
             std::fs::write(pipelines.join(name), name.as_bytes()).unwrap();
         }
+        std::fs::write(pipelines.join(r"blobs\x.bin"), b"x").unwrap();
         std::fs::write(dir.join(r"shaders\x.dxil"), b"x").unwrap();
         assert_eq!(remove_cache(&dir), 0);
         let mut left: Vec<String> = std::fs::read_dir(&pipelines)
@@ -1769,21 +1853,9 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["known-pipelines.bin", "known-shaders.bin", "masked-pipelines.txt", "static-samplers.txt"]);
-        assert_eq!(std::fs::read(pipelines.join("known-shaders.bin")).unwrap(), b"known-shaders.bin");
+        assert_eq!(left, ["created-pipelines.bin", "created-shaders.bin", "drawn-pipelines.txt", "quad-pipelines.txt"]);
+        assert_eq!(std::fs::read(pipelines.join("created-shaders.bin")).unwrap(), b"created-shaders.bin");
         assert!(!dir.join("shaders").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_clean_test_keeps_the_masked_marks_of_an_older_early_list() {
-        let dir = std::env::temp_dir().join(format!("opti-clean-masked-{}", std::process::id()));
-        let pipelines = dir.join("pipelines");
-        std::fs::create_dir_all(&pipelines).unwrap();
-        std::fs::write(pipelines.join("early-pipelines.txt"), "aa\nbb+mask\ncc\ndd+mask").unwrap();
-        assert_eq!(remove_cache(&dir), 0);
-        assert!(!pipelines.join("early-pipelines.txt").exists());
-        assert_eq!(std::fs::read_to_string(pipelines.join("masked-pipelines.txt")).unwrap(), "bb\ndd");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

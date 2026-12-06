@@ -43,11 +43,12 @@ pub struct Config {
     /// second of memory and disk, with F8 marking the hitches felt
     /// (`logs\diag\<date_time>\`).
     pub diagnostic: bool,
-    /// Who upscales: "game" (the console FSR, 1280x720 in only), "fsr" (AMD FSR 3.1 for PC) or
-    /// "dlss" (NVIDIA DLSS, RTX cards, with NVIDIA's files the launcher fetches).
+    /// Who upscales: "game" (automatic: larp's default, DLSS on a card that has it, else FSR,
+    /// where their files are, its F10 menu free), "fsr" (AMD FSR 3.1 for PC) or "dlss" (NVIDIA
+    /// DLSS, RTX cards, with NVIDIA's files), fixed for the run.
     pub upscaler: String,
-    /// The scene's size against the picture's: quality, balanced, performance,
-    /// ultraperformance (native stops the title).
+    /// The upscaler's mode with "fsr" or "dlss" (`LARP_UPSCALER_SCALE`): native, quality,
+    /// balanced, performance, ultraperformance.
     pub render_scale: String,
     /// Frame generation: "0" (off), "amd" (AMD FSR 3, 2x) or "2" to "6" (DLSS, RTX 40 and later).
     pub framegen: String,
@@ -65,9 +66,9 @@ pub struct Config {
     /// The picture on Series S: "720" (the game's own 720p, 2/3), "0.7" (756p) or "native"
     /// (1080p; with DLSS, DLAA). No other scale: the Series S profile crashes on loading.
     pub picture: String,
-    /// The game's ray tracing: "off" (rays missing, as jaxe plays), "software" (on the shader
-    /// cores) or "hardware" (the card's ray-tracing cores, a trial). Frame generation is left
-    /// off with it (the two together do not work yet).
+    /// The game's ray tracing with larp's engine: "hardware" (on, the card's ray-tracing cores,
+    /// as larp plays; the default) or "off" (`LARP_RT=off`, our switch: the rays' part of the
+    /// picture goes, for frames). "software" (jaxe's) is taken as on.
     pub ray_tracing: String,
     /// NVIDIA Reflex with DLSS frame generation (`JAXE_FG_REFLEX=0` when off).
     pub reflex: bool,
@@ -97,7 +98,7 @@ impl Default for Config {
             skip_prepare: false,
             world_detail: "performance".into(),
             picture: "720".into(),
-            ray_tracing: "off".into(),
+            ray_tracing: "hardware".into(),
             reflex: true,
             motion_blur: false,
             windowed: false,
@@ -188,7 +189,9 @@ impl Config {
         match key {
             "world_detail" if matches!(value.as_str(), "performance" | "balanced" | "high") => self.world_detail = value,
             "picture" if matches!(value.as_str(), "720" | "0.7" | "native") => self.picture = value,
-            "ray_tracing" if matches!(value.as_str(), "off" | "software" | "hardware") => self.ray_tracing = value,
+            // larp has hardware ray tracing only: jaxe's "software" is on.
+            "ray_tracing" if matches!(value.as_str(), "off" | "hardware") => self.ray_tracing = value,
+            "ray_tracing" if value == "software" => self.ray_tracing = "hardware".into(),
             "reflex" => self.reflex = on,
             "motion_blur" => self.motion_blur = on,
             "windowed" => self.windowed = on,
@@ -248,33 +251,29 @@ pub fn logs_dir() -> PathBuf {
     local_dir().join("logs")
 }
 
-/// Translated shaders, the book of pipelines and the pipeline library of
-/// jaxe's engine: `cache-jaxe`, beside the previous engine's `cache` (another
-/// translator, so nothing of it is reused). Begun with the book of jaxe's own
-/// cache where there is one (`%LOCALAPPDATA%\jaxe\cache-nvidia-2`, from playing
-/// with its script): only the lists of what the game created and drew, never
-/// what was compiled, so the first Prepare already knows every pipeline.
+/// Translated shaders, the list of the pipelines the game created and their
+/// blobs, of larp's engine: `cache-larp`, beside jaxe's `cache-jaxe` and the
+/// previous engine's `cache` (other translators, so nothing of them is reused).
 pub fn cache_dir() -> PathBuf {
-    let cache = local_dir().join("cache-jaxe");
-    if !cache.exists() {
-        let _ = std::fs::create_dir_all(cache.join("pipelines"));
-        if let Some(jaxe) = std::env::var_os("LOCALAPPDATA")
-            .map(|l| PathBuf::from(l).join(r"jaxe\cache-nvidia-2\pipelines"))
-            .filter(|d| d.is_dir())
-        {
-            for name in ["known-pipelines.bin", "known-shaders.bin", "early-pipelines.txt"] {
-                let _ = std::fs::copy(jaxe.join(name), cache.join("pipelines").join(name));
-            }
-        }
-    }
+    let cache = local_dir().join("cache-larp");
+    let _ = std::fs::create_dir_all(&cache);
     cache
 }
 
+/// larp's replacement shaders (`shaders/replace`, compiled by the build into
+/// `target\shader-replace`; a package keeps them in `shader-replace` beside the exe).
+pub fn shader_replace_dir() -> Option<PathBuf> {
+    near()
+        .into_iter()
+        .map(|d| d.join("shader-replace"))
+        .find(|d| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "dxil")))
+}
+
 /// The engine: this exe itself (it runs the engine when given an engine
-/// command; `main::engine_command`). `JAXE_ENGINE` names another (a
-/// `jaxe.exe` under test).
+/// command; `main::engine_command`). `LARP_ENGINE` names another (a
+/// `larp.exe` under test).
 pub fn engine() -> Option<PathBuf> {
-    if let Some(other) = std::env::var_os("JAXE_ENGINE").map(PathBuf::from)
+    if let Some(other) = std::env::var_os("LARP_ENGINE").map(PathBuf::from)
         && other.is_file()
     {
         return Some(other);
@@ -357,249 +356,114 @@ pub fn prepared(engine: &Path, cache: &Path, cfg: &Config) -> bool {
     std::fs::read_to_string(stamp_file(cache)).is_ok_and(|s| s.trim() == prepared_stamp(engine, cfg))
 }
 
-/// Where the F1 menu saves what is changed in it (`JAXE_MENU_FILE`): applied
-/// over the launcher's settings at each start (an empty value unsets one).
+/// Where jaxe's F1 menu saved what was changed in it. larp's menu (F10) keeps its choices in
+/// `settings.ini` beside the saves; this file is only read for the launcher's own choices
+/// it took over from jaxe's (`Config::take_menu_choices`).
 pub fn menu_file() -> PathBuf {
     local_dir().join("jaxe-settings.txt")
 }
 
-/// The pairs of programs jaxe's play script names in `JAXE_PAIRED_FOR`.
-const PAIRED_FOR: &[&str] = &[
-    "ae0deeafe219c15c", "407eca669212d400", "18d957e62926ed3e", "5e3dd99e0f067aee", "57f1b81de55c2842",
-    "02384a60fda6f2d0", "339d476c267c03c7", "39998898c90889b2", "c042a10ed3428758", "c85cb6bc1cd8e2ad",
-    "c80d02ddc38ef279", "be6ce5d849d51127", "922e1d0ee1e19a85", "1f1fbd86759b3da2", "0ffd3b911e35e7d0",
-    "71883e40620a567a", "3c9d23fa83d63d43", "4031c6c05fa7ec48", "bc76c37f9fa3672b", "0a5ecfee6b79e13b",
-    "d3e5b737ea7cc150", "55d2bce91ec9abcc", "f8f712930c606707", "40bc5fd052acfdf4", "294e7cdd91ebd1f1",
-    "b7953a05b189dfc1", "a53a7977fe762268", "be14e72d86362031", "0a5d4f9047b3dce4", "8dd8d739047fe557",
-    "12b0005a30bc18a9", "2620618869072a85", "eb9a057a81d18c42", "89ed0b981f99573c", "b2711644ca5566cc",
-    "0903802745985664", "ce2378e5e8711aad", "136986812880cead", "3c196d81eca7ff15", "acf14a70f37fb012",
-    "f79824724d8e2daf", "f0aa2b1e79275592", "c4183d3cbee28e8e", "2e92491c2ae5472b",
-];
-
-/// The settings jaxe's `scripts\play-nvidia.ps1` starts the game with (its
-/// `-DryRun` of 2026-12-02, Series S, no DLSS, ray tracing off; the shader wait
-/// and the game's rate from its launcher of 2026-12-03), as they are:
-/// that speed is the base each port of ours is measured against. Why each one
-/// is set is told in that script.
+/// The settings larp's `bin\launch.ps1` starts the game with (the same in v1.1.2 and v1.1.8): its
+/// frame rate from `options.ini` (60), DualSense triggers, the prompts picked by what is
+/// plugged in, and the trainer page for mods. The rest is larp's own default, or its F10
+/// menu's choice (kept in `settings.ini` beside the saves).
 const PLAY: &[(&str, &str)] = &[
-    ("JAXE_ACTIVATE_RAYS", "1"),
-    ("JAXE_AHEAD_SPLIT", "1"),
-    ("JAXE_ALIAS_DIRECT", "1"),
-    ("JAXE_AMBIENT", "0.8"),
-    ("JAXE_AMBIENT_AIR", "1.5"),
-    ("JAXE_AMBIENT_ALPHA", "4"),
-    ("JAXE_AMBIENT_MOST", "2"),
-    ("JAXE_AMBIENT_NEAR", "1"),
-    ("JAXE_BVH_MISS", "1"),
-    ("JAXE_CARD_AWAKE", "0"),
-    ("JAXE_CARD_BUFFERS_MB", "1536"),
-    ("JAXE_CARD_BUFFERS_MIN_KB", "64"),
-    ("JAXE_CARD_BUFFERS_MIN_MB", "1"),
-    ("JAXE_CARD_REHASH_RUNS", "1"),
-    ("JAXE_CARD_STEPS", "2"),
-    ("JAXE_COPY_SCOPED", "1"),
-    ("JAXE_D3D12_DRED", "faults"),
-    ("JAXE_DEFAULT_WATCH", "0"),
-    ("JAXE_DYNAMIC_SLOTS", "524288"),
-    ("JAXE_DYNAMIC_WAIT", "0"),
-    ("JAXE_EARLY_DEPTH", "1"),
-    ("JAXE_FETCH_CHECK", "1"),
-    ("JAXE_FILL_TITLE", "1"),
-    ("JAXE_FULLSCREEN", "1"),
-    ("JAXE_INDEX_HEAP_SPANS", "1"),
-    ("JAXE_INDIRECT_BATCH", "4"),
-    ("JAXE_INDIRECT_WINDOW", "1"),
-    ("JAXE_JOIN_COPIES", "1"),
-    ("JAXE_JOIN_PARTS", "8"),
-    ("JAXE_MAP_THREADS", "1"),
-    ("JAXE_MEMORY_MAP", "0"),
-    ("JAXE_MENU", "0"),
-    ("JAXE_NAN_SCRUB", "1"),
-    ("JAXE_PIPELINE_BOOK", "1"),
-    // jaxe's release of 2026-12-03: 1000 (was 10000). Some compute pipelines take 8-13 s to compile
-    // on NVIDIA, and the world froze that long; at 1 s the freeze is about a second and the draw
-    // shows once its shader is done.
-    ("JAXE_PIPELINE_WAIT_MS", "1000"),
-    ("JAXE_PLACED_TITLE", "1"),
-    ("JAXE_PORT_DESCRIPTORS", "1"),
-    ("JAXE_PORT_GUARD", "1"),
-    ("JAXE_PORT_JOURNAL", "1"),
-    ("JAXE_PROMPTS", "xbox"),
-    ("JAXE_QUICK_FIND_WINDOWS", "1"),
-    ("JAXE_REFLECT_MOST", "0.5"),
-    ("JAXE_RELAY", "2"),
-    ("JAXE_RELAY_COPY", "1"),
-    ("JAXE_RT_RESOLVE", "1"),
-    ("JAXE_SECTION_MB", "16"),
-    ("JAXE_SHOW_AFTER", "1"),
-    // The title's motion blur (its first pass): below the console's 30 fps its smears grow.
-    ("JAXE_SKIP_PIPELINES", "51e19585b4753814,aaabcd7a8ec90db8,9f3ecb8d133084bf,2a00e6082220d9a5"),
-    ("JAXE_STATIC_SAMPLERS_LINEAR", "PS_Composite"),
-    ("JAXE_STORE_BESIDE", "1"),
-    ("JAXE_SUBMIT_SENDER", "1"),
-    ("JAXE_TEXTURE_HASH_BACKOFF", "1"),
-    ("JAXE_TEXTURE_NO_WAIT", "0"),
-    ("JAXE_THIN", "1"),
-    ("JAXE_THIN_THREADS", "6"),
-    ("JAXE_TITLE_PRIORITIES", "0"),
-    ("JAXE_UPLOAD_AHEAD", "1"),
-    ("JAXE_VIPATCH_NO_60", "1"),
-    // The game at its own 30 frames a second, as it was made for the consoles (VIPATCH_NO_60 above, no
-    // JAXE_TITLE_FPS), and the frame cap at 30 (the F1 menu changes the cap; its saved value goes over this one).
-    ("JAXE_FPS_CAP", "30"),
-    ("JAXE_WC_NO_BACK", "1"),
-    ("JAXE_WIDE_BACK", "1"),
+    ("LARP_FRAME_RATE", "60"),
+    ("LARP_DS_TRIGGERS", "1"),
+    ("LARP_PROMPTS", "auto"),
+    ("LARP_TRAINER", "1"),
 ];
 
-/// The environment the engine runs with: jaxe's play set ([`PLAY`]), what
-/// its script works out for this PC, the launcher's choices, the F1 menu's
-/// saved ones over them, and a test's (`test-env.txt`) last.
+/// The environment the engine runs with: larp's play set ([`PLAY`]), the launcher's
+/// choices, and a test's (`test-env.txt`) last. A variable set here wins over larp's F10
+/// menu for that option, so only what the launcher has a choice for is set.
 pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, String)> {
     let mut set: Vec<(String, String)> = vec![
-        ("JAXE_GAME_DIR".into(), game.display().to_string()),
-        ("JAXE_CACHE_DIR".into(), cache.display().to_string()),
+        ("LARP_GAME_DIR".into(), game.display().to_string()),
+        ("LARP_CACHE_DIR".into(), cache.display().to_string()),
         // The launcher's own data folder: the saves it always played with.
-        ("JAXE_DATA_DIR".into(), crate::saves::data_dir().display().to_string()),
+        ("LARP_DATA_DIR".into(), crate::saves::data_dir().display().to_string()),
     ];
     set.extend(PLAY.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-    set.push(("JAXE_PAIRED_FOR".into(), PAIRED_FOR.join(",")));
     let put = |set: &mut Vec<(String, String)>, key: &str, value: Option<String>| {
         set.retain(|(k, _)| k != key);
         if let Some(value) = value {
             set.push((key.to_owned(), value));
         }
     };
-    let (amd, vram) = first_card();
-    // Under 6 GB of video memory the engine sizes the buffer copies to its budget and puts no
-    // title memory windows on the card (the script's rule, GTX 1050 Ti, 2026-11-28).
-    let small = vram > 0 && vram < 6 << 30;
-    if small {
-        put(&mut set, "JAXE_CARD_BUFFERS_MB", None);
-    } else if crate::ram::sample().total < 48 << 30 {
-        put(&mut set, "JAXE_WINDOWS_BAR_MB", Some("3072".into()));
+    // NVIDIA's model files (nvngx_dlss.dll, and nvngx_dlssg.dll for its frame generation) and
+    // AMD's FidelityFX, as the launcher's buttons fetch them; larp loads DLSS's core from the driver.
+    put(&mut set, "LARP_DLSS_PATH", dlss_dir().map(|d| d.display().to_string()));
+    put(&mut set, "LARP_FSR_PATH", fidelityfx_dir().map(|d| d.display().to_string()));
+    put(&mut set, "LARP_SHADER_REPLACE", shader_replace_dir().map(|d| d.display().to_string()));
+    // The upscaler: the launcher's "game" leaves larp's own default (DLSS where the card has it,
+    // else FSR, where their files are; mode performance, 0.5) and its F10 menu free, as larp's
+    // package plays. DLSS or FSR picked here is fixed for the run, with the launcher's mode.
+    let (upscaler, framegen) = resolved(cfg);
+    if matches!(upscaler, "dlss" | "fsr") {
+        put(&mut set, "LARP_UPSCALER", Some(upscaler.into()));
+        // larp reads this variable as a number only (0.33 to 1, each side of the render as a part
+        // of the output's; `larp-hle` settings `env`): a mode's name was ignored, and the run
+        // stayed at larp's default, performance. The values of its F10 menu's modes.
+        put(&mut set, "LARP_UPSCALER_SCALE", upscaler_scale(&cfg.render_scale).map(str::to_owned));
     }
-    // AMD cards: the screen probes' ray activation left out (three testers on Radeon RX
-    // 9060/9070 had the ground pitch black in shadow with it, 2026-12-01).
-    if amd {
-        put(&mut set, "JAXE_ACTIVATE_RAYS", Some("0".into()));
-    }
-    // The picture: Series S through DLSS where it was picked and can run (a build with it,
-    // [`DLSS_BUILT`], and NVIDIA's `nvngx_dlss.dll` fetched), else stretched to the window;
-    // Series X through the title's own upscaler (DLSS there leaves the world unlit, jaxe's
-    // script says). Series S takes no other render scale (all but 2/3, 0.7 and 1 crash on
-    // loading): DLSS quality is the title's own 720p. Series X does take one.
-    let dlss = !cfg.series_x && resolved(cfg).0 == "dlss";
-    if dlss {
-        put(&mut set, "JAXE_UPSCALE", Some("dlss".into()));
-        put(&mut set, "JAXE_DLSS_DIR", streamline_dir().map(|d| d.display().to_string()));
-    }
-    // The Series S picture (jaxe's launcher of 2026-12-03): the game's 720p, 756p, or the
-    // whole 1080p (DLAA with DLSS, its quality 5).
-    if !cfg.series_x {
-        match cfg.picture.as_str() {
-            "0.7" => put(&mut set, "JAXE_RENDER_SCALE", Some("0.7".into())),
-            "native" => {
-                put(&mut set, "JAXE_RENDER_SCALE", Some("1".into()));
-                if dlss {
-                    put(&mut set, "JAXE_DLSS_QUALITY", Some("5".into()));
-                }
-            }
-            _ => {}
+    match framegen.as_str() {
+        "amd" => {
+            put(&mut set, "LARP_FRAME_GENERATOR", Some("fsr".into()));
+            put(&mut set, "LARP_FRAME_GENERATION", Some("2x".into()));
         }
-    }
-    if cfg.series_x {
-        let scale = match cfg.render_scale.as_str() {
-            "balanced" => Some("0.6"),
-            "performance" => Some("0.5"),
-            "ultraperformance" => Some("0.3333"),
-            _ => None,
-        };
-        if let Some(scale) = scale {
-            put(&mut set, "JAXE_RENDER_SCALE", Some(scale.into()));
-            put(&mut set, "JAXE_OWN_UPSCALER", Some("1".into()));
-        }
-    } else if !dlss {
-        put(&mut set, "JAXE_UPSCALE", Some("stretch".into()));
-    }
-    set.extend(frame_generation(cfg));
-    // jaxe's launcher of 2026-12-03, as its play script applies them.
-    let lod = match cfg.world_detail.as_str() {
-        "high" => "1.0",
-        "balanced" => "0.75",
-        _ => "0.5",
-    };
-    put(&mut set, "JAXE_LOD_SCALE", Some(lod.into()));
-    match cfg.ray_tracing.as_str() {
-        // The title's structures as DXR ones and its traversal loops as ray queries (a trial):
-        // its rays light the picture, no stand-in beside them.
-        "hardware" => {
-            put(&mut set, "JAXE_HW_RT", Some("1".into()));
-            put(&mut set, "JAXE_RT_RESOLVE", Some("1".into()));
-            put(&mut set, "JAXE_ACTIVATE_RAYS", Some("1".into()));
-        }
-        // The title's own rays on the shader cores.
-        "software" => {
-            put(&mut set, "JAXE_BVH_BUILDER", Some("1".into()));
-            put(&mut set, "JAXE_RT_RESOLVE", None);
-            put(&mut set, "JAXE_ACTIVATE_RAYS", None);
+        // larp's DLSS frame generation goes to 4x.
+        "2" | "3" | "4" | "5" | "6" => {
+            put(&mut set, "LARP_FRAME_GENERATOR", Some("dlss".into()));
+            put(&mut set, "LARP_FRAME_GENERATION", Some(format!("{}x", framegen.as_str().min("4"))));
         }
         _ => {}
     }
-    if cfg.ray_tracing != "off" {
-        put(&mut set, "JAXE_BVH_MISS", None);
-        put(&mut set, "JAXE_AMBIENT", Some("0".into()));
-        put(&mut set, "JAXE_AMBIENT_MOST", None);
-        // DLSS's and AMD's frame generation do not work with real ray tracing yet (0.1 fps).
-        for key in ["JAXE_FRAME_GEN", "JAXE_FSR_FRAMEGEN", "JAXE_FG_LIMIT_FPS"] {
-            put(&mut set, key, None);
-        }
-    }
-    if cfg.motion_blur {
-        // (The play set skips only the motion blur's first pass.)
-        put(&mut set, "JAXE_SKIP_PIPELINES", None);
-    }
     if !cfg.reflex {
-        put(&mut set, "JAXE_FG_REFLEX", Some("0".into()));
+        put(&mut set, "LARP_REFLEX", Some("off".into()));
     }
-    if cfg.windowed {
-        put(&mut set, "JAXE_FULLSCREEN", None);
+    put(&mut set, "LARP_DISPLAY_MODE", Some(if cfg.windowed { "windowed" } else { "borderless" }.into()));
+    if cfg.mouse > 0.0 && (cfg.mouse - 1.0).abs() > f32::EPSILON {
+        put(&mut set, "LARP_MOUSE_SENS", Some(format!("{}", cfg.mouse)));
     }
-    // Our overlay (F10) in the engine, in place of jaxe's panel.
-    if !cfg.overlay {
-        put(&mut set, "JAXE_OVERLAY", Some("0".into()));
+    if portuguese() {
+        put(&mut set, "LARP_LANGUAGE", Some("pt-BR".into()));
     }
-    if cfg.overlay_style != "panel" {
-        put(&mut set, "JAXE_OVERLAY_STYLE", Some(cfg.overlay_style.clone()));
+    // The launcher's overlay switch: larp's performance panel (F9) shown from the start.
+    // Off leaves larp's default (hidden until F9).
+    if cfg.overlay {
+        put(&mut set, "LARP_PERF_OVERLAY", Some("1".into()));
     }
-    if cfg.mouse <= 0.0 {
-        put(&mut set, "JAXE_MOUSE_LOOK", Some("0".into()));
-    } else if (cfg.mouse - 1.0).abs() > f32::EPSILON {
-        put(&mut set, "JAXE_MOUSE_SENSITIVITY", Some(format!("{}", cfg.mouse)));
+    // Ray tracing off (our switch in larp-gpu's rt.rs); on is larp's own.
+    if cfg.ray_tracing == "off" {
+        put(&mut set, "LARP_RT", Some("off".into()));
     }
-    if cfg.diagnostic {
-        put(&mut set, "JAXE_LOG", Some("info".into()));
-        put(&mut set, "JAXE_MEMORY_MAP", Some("1".into()));
+    // An 8 GB card: one texture level down (larp's texture detail, its F10 option).
+    if cfg.small_card {
+        put(&mut set, "LARP_TEXTURE_DETAIL", Some("1 level down".into()));
     }
-    // The F1 menu: where it saves, what it shows as the console and Smooth Motion (not
-    // set by the launcher), and "save and restart" ends the game with code 82 for the
-    // launcher to start it again.
-    put(&mut set, "JAXE_MENU_FILE", Some(menu_file().display().to_string()));
-    put(&mut set, "JAXE_MENU_RESTART", Some("1".into()));
-    put(&mut set, "JAXE_MENU_CONSOLE", Some(if cfg.series_x { "series-x" } else { "series-s" }.into()));
-    put(&mut set, "JAXE_MENU_SMOOTH_MOTION", Some("0".into()));
-    for (key, value) in read_settings(&std::fs::read_to_string(menu_file()).unwrap_or_default()) {
-        put(&mut set, &key, (!value.is_empty()).then_some(value));
-    }
-    // Inherited JAXE_* (and VICTORY_*) variables never reach the engine (`work::engine`),
+    // Inherited LARP_* (and JAXE_*, VICTORY_*) variables never reach the engine (`work::engine`),
     // so an engine switch under measurement goes in [`test_env_file`].
     for (key, value) in test_environment() {
         put(&mut set, &key, Some(value));
     }
     set
 }
+/// The render scale larp's `LARP_UPSCALER_SCALE` takes for one of the launcher's modes: the
+/// values of `larp-game`'s "upscaler_mode" choices (quality 2/3, written so it matches that one).
+fn upscaler_scale(mode: &str) -> Option<&'static str> {
+    match mode {
+        "native" => Some("1"),
+        "quality" => Some("0.6666666666666666"),
+        "balanced" => Some("0.58"),
+        "performance" => Some("0.5"),
+        "ultraperformance" | "ultra performance" => Some("0.3333333333333333"),
+        _ => None,
+    }
+}
 
 /// `%LOCALAPPDATA%\opti-vicity\test-env.txt`: engine switches being measured,
-/// one `JAXE_NAME=value` a line (`#` starts a note), put in after the
+/// one `LARP_NAME=value` a line (`#` starts a note), put in after the
 /// launcher's own. Deleting the file ends the test.
 pub fn test_env_file() -> PathBuf {
     local_dir().join("test-env.txt")
@@ -611,19 +475,18 @@ fn test_environment() -> Vec<(String, String)> {
         .filter(|(_, v)| !v.is_empty())
         .collect()
 }
-/// `NAME=value` lines of engine switches (`JAXE_` names only: the previous engine's
-/// `VICTORY_` tests in an old `test-env.txt` are not this engine's, even where a name
-/// is the same), `#` starting a note. Values may be empty.
-/// name), `#` starting a note. Values may be empty.
+/// `NAME=value` lines of engine switches (`LARP_` names only: the earlier engines'
+/// `JAXE_` and `VICTORY_` tests in an old `test-env.txt` are not this engine's, even where
+/// a name is the same), `#` starting a note. Values may be empty.
 fn read_settings(text: &str) -> Vec<(String, String)> {
     text.lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .filter_map(|(k, v)| {
-            let rest = k.strip_prefix("JAXE_")?;
+            let rest = k.strip_prefix("LARP_")?;
             (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
-                .then(|| (format!("JAXE_{rest}"), v))
+                .then(|| (format!("LARP_{rest}"), v))
         })
         .collect()
 }
@@ -639,32 +502,34 @@ fn near() -> Vec<PathBuf> {
     dirs
 }
 
-/// AMD's FidelityFX for PC (MIT, in `fidelityfx\`, fetched by the launcher's
-/// button, `work::get_amd`): its upscaler (FSR 3.1, and FSR 4 on RX 9000) and frame generation.
+/// AMD's FidelityFX for PC (MIT): its upscaler (FSR 3.1, and FSR 4 on RX 9000) and frame
+/// generation. In `fidelityfx\` (fetched by the launcher's button, `work::get_amd`) or `fsr\`
+/// (larp's package layout, `bin\fsr`), beside the launcher or a few folders up.
 pub fn fidelityfx_dir() -> Option<PathBuf> {
     near()
         .into_iter()
-        .map(|d| d.join("fidelityfx"))
+        .flat_map(|d| [d.join("fidelityfx"), d.join("fsr")])
         .find(|d| d.join("amd_fidelityfx_upscaler_dx12.dll").is_file() && d.join("amd_fidelityfx_loader_dx12.dll").is_file())
 }
 
-/// NVIDIA's Streamline with DLSS (`nvidia-sdk\Streamline\bin\x64`, fetched by
-/// the launcher's button, `work::get_nvidia`: NVIDIA's licence, never shipped).
-pub fn streamline_dir() -> Option<PathBuf> {
-    near()
-        .into_iter()
-        .map(|d| d.join(r"nvidia-sdk\Streamline\bin\x64"))
-        .find(|d| d.join("sl.interposer.dll").is_file() && d.join("nvngx_dlss.dll").is_file())
+/// NVIDIA's DLSS model files (`nvngx_dlss.dll`, and `nvngx_dlssg.dll` for its frame
+/// generation; NVIDIA's licence, never shipped). larp loads DLSS's core from the driver and
+/// only needs this folder (`LARP_DLSS_PATH`): `dlss\`, larp's package layout (`bin\dlss`), where
+/// the launcher's button puts NVIDIA's DLSS 310.9.16 (`work::get_nvidia`). (The Streamline SDK
+/// folder earlier buttons filled, `nvidia-sdk\`, is no longer read: its DLSS version was not checked.)
+pub fn dlss_dir() -> Option<PathBuf> {
+    near().into_iter().map(|d| d.join("dlss")).find(|d| d.join("nvngx_dlss.dll").is_file())
 }
 
-/// Whether this exe was built with DLSS upscaling (the `dlss` feature: NVIDIA's loader
-/// library linked in; NVIDIA's DLLs are fetched by the launcher's button, never shipped).
-pub const DLSS_BUILT: bool = cfg!(feature = "dlss");
+/// Whether this exe can upscale with DLSS: always with larp's engine, which loads DLSS's
+/// core from NVIDIA's driver at run time (NVIDIA's model files are fetched by the launcher's
+/// button, never shipped).
+pub const DLSS_BUILT: bool = true;
 
 /// Whether the setting `key` may be set to `value`: AMD FSR (as the upscaler
 /// or its frame generation) only once its files are fetched, DLSS likewise.
 pub fn can_pick(key: &str, value: &str) -> bool {
-    pickable(key, value, fidelityfx_dir().is_some(), streamline_dir().is_some())
+    pickable(key, value, fidelityfx_dir().is_some(), dlss_dir().is_some())
 }
 
 fn pickable(key: &str, value: &str, fsr: bool, dlss: bool) -> bool {
@@ -681,7 +546,7 @@ fn pickable(key: &str, value: &str, fsr: bool, dlss: bool) -> bool {
 /// AMD's frame generation is fed by AMD's upscaler; DLSS's goes with DLSS or the game's.
 pub fn resolved(cfg: &Config) -> (&'static str, String) {
     let fsr = fidelityfx_dir().is_some();
-    let nvidia = streamline_dir().is_some();
+    let nvidia = dlss_dir().is_some();
     let dlss_fg = matches!(cfg.framegen.as_str(), "2" | "3" | "4" | "5" | "6");
     let mut upscaler = match cfg.upscaler.as_str() {
         "fsr" => "fsr",
@@ -707,38 +572,10 @@ pub fn resolved(cfg: &Config) -> (&'static str, String) {
     (upscaler, framegen)
 }
 
-/// The frame generation switches: AMD's FSR 3 (2x) with the FidelityFX files,
-/// or DLSS's (2x to 6x, RTX 40 and later) with the Streamline files.
-fn frame_generation(cfg: &Config) -> Vec<(String, String)> {
-    let (_, framegen) = resolved(cfg);
-    let mut set: Vec<(String, String)> = Vec::new();
-    let mut put = |k: &str, v: String| set.push((k.to_owned(), v));
-    match framegen.as_str() {
-        "amd" => {
-            if let Some(dir) = fidelityfx_dir()
-                && dir.join("amd_fidelityfx_framegeneration_dx12.dll").is_file()
-            {
-                put("JAXE_FSR_FRAMEGEN", "1".into());
-                put("JAXE_FIDELITYFX_DIR", dir.display().to_string());
-                // Its own buffers take 1.5 to 2 GB of the card: textures are left a fifth less.
-                put("JAXE_TEXTURE_ROOM_PERCENT", "80".into());
-            }
-        }
-        "0" => {}
-        x => {
-            if let Some(dir) = streamline_dir() {
-                put("JAXE_FRAME_GEN", x.to_owned());
-                put("JAXE_STREAMLINE_DIR", dir.display().to_string());
-                // No limit on the frames shown (the script's choice of 2026-12-02).
-                put("JAXE_FG_LIMIT_FPS", "0".into());
-            }
-        }
-    }
-    set
-}
-
 /// The first hardware graphics adapter, the one the engine runs on: whether
-/// it is AMD's, and its own memory in bytes (0 unknown).
+/// it is AMD's, and its own memory in bytes (0 unknown). (jaxe's play set used it;
+/// kept for larp's per-card choices to come.)
+#[allow(dead_code)]
 fn first_card() -> (bool, u64) {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
     // SAFETY: DXGI's adapter list, read only.
@@ -761,7 +598,18 @@ fn first_card() -> (bool, u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{pickable, read_settings};
+    use super::{pickable, read_settings, upscaler_scale};
+
+    /// larp takes `LARP_UPSCALER_SCALE` as a number from 0.33 to 1 (a name is ignored).
+    #[test]
+    fn every_upscaler_mode_is_a_number_larp_takes() {
+        let want = [("native", 1.0), ("quality", 2.0 / 3.0), ("balanced", 0.58), ("performance", 0.5), ("ultraperformance", 1.0 / 3.0)];
+        for (mode, value) in want {
+            let v: f64 = upscaler_scale(mode).unwrap().parse().unwrap();
+            assert!((0.33..=1.0).contains(&v) && (v - value).abs() < 1e-4, "{mode}: {v}");
+        }
+        assert_eq!(upscaler_scale("game"), None);
+    }
 
     #[test]
     fn only_what_is_fetched_can_be_picked() {
@@ -799,12 +647,12 @@ mod tests {
 
     #[test]
     fn settings_lines_take_only_engine_switches() {
-        let text = "# ReBAR\nJAXE_WC_BAR = 1\n\nPATH=x\nJAXE_=1\njaxe_low=1\nVICTORY_SEND_BAR=0 # off\nJAXE_UPSCALE=\nno equals\n";
+        let text = "# heap\nLARP_PRELOAD_THREADS = 8\n\nPATH=x\nLARP_=1\nlarp_low=1\nJAXE_WC_BAR=1 # jaxe\nLARP_UPSCALER=\nno equals\n";
         assert_eq!(
             read_settings(text),
             [
-                ("JAXE_WC_BAR".to_owned(), "1".to_owned()),
-                ("JAXE_UPSCALE".to_owned(), String::new()),
+                ("LARP_PRELOAD_THREADS".to_owned(), "8".to_owned()),
+                ("LARP_UPSCALER".to_owned(), String::new()),
             ]
         );
     }
