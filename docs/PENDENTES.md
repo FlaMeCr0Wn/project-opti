@@ -26,6 +26,11 @@ PC de medida: Ryzen 7 5800X3D, RTX 3080 Ti 12 GB, 32 GB de RAM, saída 4K.
 - Trocar o prefixo `LARP_` das chaves por `OPTI_` com um script que se possa rodar de novo a cada
   atualização do larp.
 - O nosso painel e a legenda da janela, se o painel do larp não bastar.
+- Voltar para uma versão anterior (rollback): uma lista de versões (Leia-me ou Configurações) com
+  "Instalar esta", usando o `update::apply` que já existe. Só versões 2.0.0 ou mais novas (as 1.x não
+  têm atualizador e prenderiam a pessoa nelas); guardar a versão escolhida para o ponto vermelho não
+  voltar até sair uma mais nova. Cada exe baixa a release `engine-<data>` que ele cita: nunca apagar as
+  antigas do GitHub. Testar só depois de duas releases 2.x publicadas.
 
 ## 4. Release
 
