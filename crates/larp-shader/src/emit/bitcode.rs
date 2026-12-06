@@ -1745,7 +1745,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod edge_block_tests {
     use super::*;
 
     #[test]
