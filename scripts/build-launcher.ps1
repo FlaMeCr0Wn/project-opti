@@ -20,8 +20,8 @@ if ($Package) { $Share = $true }
 $out = 'target'
 
 # The panic locations of crates name the user's folder (%USERPROFILE%\.cargo\registry): mapped to ~,
-# and the checkout to `.`.
-function Remap($tree) { "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$tree=." }
+# and the checkout to `.`. opti_share: larp-core's policy leaves out the folder it was compiled in.
+function Remap($tree) { "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$tree=. --cfg opti_share" }
 if ($Share) { $out = 'target\share' }
 
 # Builds `package` in `tree` (cargo writes its progress to stderr: with "Stop", PowerShell 5.1

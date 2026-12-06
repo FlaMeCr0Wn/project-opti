@@ -5,7 +5,8 @@
   (pílula branca que vira barra de carregamento, cartão escuro de configurações, fundo de pôr do sol): mantenha-o.
 - O **motor** é o do larp (`crates/larp-*`, `apps/larp`, `shaders/`, `locales/`; créditos em `docs/README-larp.md`).
   Ele compila os pipelines dentro do jogo, então o launcher não prepara nada antes. As nossas mudanças entram uma
-  por vez, medidas; hoje só `LARP_RT=off` em `larp-gpu/src/rt.rs`.
+  por vez, medidas; hoje `LARP_RT=off` em `larp-gpu/src/rt.rs` e, no build para outros (`--cfg opti_share`),
+  `larp-core/src/policy.rs` sem a pasta onde foi compilado.
 - Compilar: `cargo build --release -p opti-vicity` (launcher com o motor dentro; sem `diagnostics`, que custa
   quadros). Release: suba a `version` de `apps/opti-vicity/Cargo.toml` (os launchers instalados se
   atualizam pela tag `v<versão>`) e rode `scripts\build-launcher.ps1 -Package -AmdTree <checkout do base-larp-amd>`.
