@@ -1,0 +1,5 @@
+# The engine's compiled shaders the launcher downloads (shader-replace.zip on this repo's release).
+# Written by scripts\build-launcher.ps1 -Package; empty until that release is published.
+tag=
+size=
+sha256=

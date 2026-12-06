@@ -1,26 +1,16 @@
-//! The launcher's work off the window's thread: the game itself. (larp's engine
-//! makes every pipeline in the game, holding it at its menu and loading screen
-//! with a count at the top, so the launcher prepares nothing ahead: jaxe's
-//! `shaders` / `warm` steps below stay for when an ahead step comes back.) Everything it learns goes to the window as [`Event`]s.
+//! The launcher's work off the window's thread: the game itself. (The engine makes every
+//! pipeline in the game, holding it at its menu and loading screen, so nothing is prepared ahead.)
+//! Everything it learns goes to the window as [`Event`]s.
 
-use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::settings::{self, Config, t};
 
 /// No console window for the engine (its children share the hidden one).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// The preparing steps run below normal priority (their own processes for
-/// each pipeline inherit it): they still take every core no one else wants,
-/// but the launcher's page and its background video keep theirs, so the
-/// window stays smooth while the shaders are made.
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-/// The low CPU choice (`Config::prepare_cpu` "low"): Windows gives the compiling processes only
-/// what no other program wants.
-const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
 
 pub enum Event {
     /// The current step, shown above the bar.
@@ -30,10 +20,8 @@ pub enum Event {
         done: u64,
         total: u64,
     },
-    /// Preparing ended (`run` false), or the game is starting.
-    Prepared {
-        recorded_none: bool,
-    },
+    /// The checks before the game ended (`run` false), or the game is starting.
+    Prepared,
     Started,
     /// The game closed (its exit code), and the diagnostic session folder if one was kept.
     Exited(Option<i32>, Option<PathBuf>),
@@ -50,89 +38,35 @@ pub enum Event {
     AmdFetched(Result<(), String>),
 }
 
-/// What one press of Play (or Prepare) asks for.
+/// What one press of Play asks for.
 pub struct Plan {
     pub engine: PathBuf,
     pub game: PathBuf,
     pub cfg: Config,
     pub cache: PathBuf,
-    /// Make shaders and pipelines ahead even when this build already has them.
-    pub force_prepare: bool,
     /// Start the game afterwards.
     pub run: bool,
-    /// The dialog's "compile the minimum": only the pipelines earlier runs drew with (`warm --used`,
-    /// `early-pipelines.txt`), nothing marked done, so the next Play asks again.
-    pub minimal: bool,
 }
 
-/// Runs `plan` on a thread of its own; `post` delivers each event to the window.
+/// Runs `plan` on a thread of its own; `post` delivers each event to the window. The engine makes
+/// every pipeline in the game (it holds the menu and the loading screen for them), so nothing is
+/// prepared ahead: the engine's files are fetched if missing, and the game started.
 pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     STOPPED.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(settings::logs_dir());
-        let mut recorded_none = false;
         // The driver's cache folders the engine writes in this flow are written
         // down when it ends, for a clean test to delete (`crate::drivercache`).
         let _driver = crate::drivercache::Watch::new();
-        // The first run for this engine is always the full preparation
-        // (`crate::preload`), from the release's seed book if the cache has none.
-        // larp makes its pipelines in the game: no preparing step, no first-load session.
-        if ENGINE_MAKES_PIPELINES_IN_GAME {
-            post(Event::Prepared { recorded_none: false });
-            if plan.run {
-                crate::preload::warm_files(&plan.game, &plan.cache, &post);
-                if STOPPED.load(Ordering::Relaxed) {
-                    post(Event::Failed(STOPPED_TEXT.into()));
-                    return;
-                }
-                run(&plan, &post);
-            }
+        // The engine's own files beside the launcher (a release carries only the exe).
+        if plan.run
+            && let Err(why) = ensure_engine_files(&post)
+        {
+            post(Event::Failed(why));
             return;
         }
-        let first = !crate::preload::first_run_done(&plan.engine, &plan.cache);
-        if first {
-            crate::preload::seed_book(&plan.cache);
-        }
-        // The player chose to play unprepared (`skip_prepare`): no black-screen
-        // load and no pipelines made ahead; the shaders are still translated, and
-        // nothing is marked done, so turning it off prepares as before.
-        let skip = plan.cfg.skip_prepare && plan.run && !plan.force_prepare;
-        // The world loaded once behind a black screen ([`prime`]) before anything
-        // is compiled, while the list of static samplers (or the book) is not
-        // there yet: a pipeline compiled holds its samplers' places, which follow
-        // from that list, so pipelines compiled before the game wrote it are made
-        // again in the game (2026-12-03, after a clean: 1,856, 4 minutes at 1-2
-        // fps, the world half drawn). So the game first, then the compiling, then
-        // the game (user, 2026-12-03; it was the previous engine's order too).
-        if plan.run && !skip && needs_prime(&plan.cache) {
-            let ended = prime(&plan, &post);
-            if STOPPED.load(Ordering::Relaxed) {
-                post(Event::Failed(STOPPED_TEXT.into()));
-                return;
-            }
-            // The player closed it before the end: nothing more this time (the
-            // next Play loads the world again).
-            if let Primed::Closed(code) = ended {
-                post(Event::Exited(code, None));
-                return;
-            }
-        }
-        // A session wrote pipelines never compiled (new areas, missions):
-        // only those are compiled before the game starts (`warm` keeps what
-        // it made, `warm-done.txt`), so they do not stall it either.
-        let grown = !first && !crate::preload::book_prepared(&plan.cache);
-        if first || grown || plan.force_prepare || plan.minimal || !settings::prepared(&plan.engine, &plan.cache, &plan.cfg) {
-            match prepare(&plan, first, grown, skip, &post) {
-                Ok(none) => recorded_none = none,
-                Err(why) => {
-                    post(Event::Failed(why));
-                    return;
-                }
-            }
-        }
-        post(Event::Prepared { recorded_none });
+        post(Event::Prepared);
         if plan.run {
-            crate::preload::warm_files(&plan.game, &plan.cache, &post);
             if STOPPED.load(Ordering::Relaxed) {
                 post(Event::Failed(STOPPED_TEXT.into()));
                 return;
@@ -142,354 +76,33 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     });
 }
 
-/// larp's engine makes every pipeline in the game (its menu and loading screen
-/// wait for them), so nothing is prepared ahead.
-const ENGINE_MAKES_PIPELINES_IN_GAME: bool = true;
-
-/// The engine with the game's environment: inherited `LARP_*` variables (and
-/// the earlier engines' `JAXE_*` and `VICTORY_*`) are dropped, the launcher's set put in (where saves go among them,
-/// `saves::data_dir`, which takes a data folder the person set).
+/// The engine with the game's environment: inherited `LARP_*` variables are dropped, the
+/// launcher's set put in (where saves go among them, `saves::data_dir`, which takes a data folder the person set).
 fn engine(plan: &Plan) -> Command {
-    engine_command(&plan.engine, &plan.game, &plan.cfg, &plan.cache)
-}
-
-fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Command {
-    let mut cmd = Command::new(engine);
+    let mut cmd = Command::new(&plan.engine);
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
-        if name.starts_with("LARP_") || name.starts_with("JAXE_") || name.starts_with("VICTORY_") {
+        if name.starts_with("LARP_") {
             cmd.env_remove(&key);
         }
     }
-    cmd.envs(settings::environment(cfg, game, cache));
+    cmd.envs(settings::environment(&plan.cfg, &plan.game, &plan.cache));
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
 
-/// Free RAM each compiling process of a full Prepare is given: they were
-/// measured at 0.1-0.4 GB each, and the driver's compiler takes more at times
-/// (Neptune saw 16 at once run the driver out of memory).
-const RAM_PER_JOB: u64 = 3 << 29;
-
-/// How many processes a Prepare compiles in, by the CPU use the player picked
-/// (`Config::prepare_cpu`), as far as the free RAM goes, and two at least:
-/// - "low": a quarter of the logical cores, at idle priority (the PC stays free for other work);
-/// - "medium" (the default): half of them, below normal priority;
-/// - "high": every core but two (eb09b0c: CPU at ~90%; it froze some PCs, so it is a choice, not
-///   the default: idle priority does not hold back the driver's compiler threads, memory or disk).
-/// (jaxe's own default is two thirds of the cores.)
-fn prepare_jobs(threads: usize, free_ram: u64, cpu: &str) -> usize {
-    let by_ram = usize::try_from(free_ram / RAM_PER_JOB).unwrap_or(usize::MAX);
-    let by_cpu = match cpu {
-        "low" => threads / 4,
-        "high" => threads.saturating_sub(2),
-        _ => threads / 2,
-    };
-    by_cpu.min(by_ram).max(2)
-}
-
-/// The priority class of the compiling processes for that choice.
-fn prepare_priority(cpu: &str) -> u32 {
-    if cpu == "low" { IDLE_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS }
-}
-
-/// Shaders translated, then the pipelines the game was seen using compiled.
-/// Ok(true): there were no pipelines written down yet (a first session).
-fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Event)) -> Result<bool, String> {
-    let _ = std::fs::create_dir_all(&plan.cache);
-    let log_path = settings::logs_dir().join("prepare.log");
-    let log =
-        std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let mut ok = true;
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let rpf = plan.game.join("shaders.rpf");
-    if rpf.is_file() {
-        post(Event::Phase(
-            t(
-                "Traduzindo os shaders do jogo",
-                "Translating the game's shaders",
-            )
-            .into(),
-        ));
-        // Three quarters of the cores: the translator is our own work, below
-        // normal priority, with no driver compiler or large memory behind it
-        // (half, in background mode, took far longer).
-        let jobs = (threads * 3 / 4).max(2).to_string();
-        ok &= step(plan, &[rpf.as_os_str(), "--jobs".as_ref(), jobs.as_ref()], "shaders", BELOW_NORMAL_PRIORITY_CLASS, &log, post)?;
-    }
-    // Both halves of the book: the pipelines name their shaders by hash, and
-    // without the shaders' file `warm` makes none and says nothing is wrong.
-    let book = plan.cache.join("pipelines");
-    let recorded_none = !(book.join("known-pipelines.bin").is_file() && book.join("known-shaders.bin").is_file());
-    if !recorded_none && !skip {
-        // Every pipeline the game was seen creating, as jaxe's play script
-        // does by default (~84k, long once, into the driver's cache; those
-        // earlier runs drew with go into the pipeline library too). Made
-        // before are not made again (`warm-done.txt`, by the translation), so
-        // after the first time it takes seconds, and a stopped one goes on.
-        let full = first || grown || plan.force_prepare && !plan.run;
-        let cpu = plan.cfg.prepare_cpu.as_str();
-        let jobs = prepare_jobs(threads, crate::ram::sample().avail, cpu).to_string();
-        let mut args: Vec<&std::ffi::OsStr> = vec!["--jobs".as_ref(), jobs.as_ref()];
-        // The minimum: what earlier runs (the black-screen load among them) drew with.
-        if plan.minimal {
-            args.push("--used".as_ref());
-        }
-        post(Event::Phase(
-            if plan.minimal {
-                t("Preparando o mínimo para começar", "Preparing the minimum to start")
-            } else if first {
-                t(
-                    "Preparando todos os shaders",
-                    "Preparing every shader",
-                )
-            } else if grown && !plan.force_prepare {
-                t("Preparando os shaders novos", "Preparing the new shaders")
-            } else if full {
-                // Short, above Play; the page adds the disk it takes and puts
-                // the count inside the bar. (If stopped, it goes on where it
-                // stopped: `warm-done.txt`.)
-                t("Preparando todos os shaders · uma vez, 20-60 min", "Preparing every shader · once, 20-60 min")
-            } else {
-                t("Compilando os pipelines", "Compiling the pipelines")
-            }
-            .into(),
-        ));
-        ok &= step(plan, &args, "warm", prepare_priority(cpu), &log, post)?;
-    }
-    // A step the driver ended making a pipeline: that pipeline's programs
-    // are left out from the next start on (the next preparation goes past it).
-    if !ok {
-        let said = log_tail(&log_path);
-        let new = settings::remember_left_out(&plan.cache, &crate::crash::left_out_programs(&said));
-        if !new.is_empty() {
-            post(Event::Phase(format!(
-                "{} {}",
-                t("Programa deixado de fora (travou o driver):", "Program left out (it stopped the driver):"),
-                new.join(", ")
-            )));
-        }
-    }
-    // Written only when everything is there: after a first session (nothing
-    // written down yet) the next start makes its pipelines ahead. Not after the
-    // minimum: the next Play asks again.
-    if ok && !recorded_none && !skip && !plan.minimal {
-        let _ = std::fs::write(
-            settings::stamp_file(&plan.cache),
-            settings::prepared_stamp(&plan.engine, &plan.cfg),
-        );
-        // A full preparation of a real book: the first run is done. (With
-        // no book yet, the next start does it, after the first session wrote one.)
-        if first || grown || plan.force_prepare && !plan.run {
-            crate::preload::mark_first_run(&plan.engine, &plan.cache);
-            crate::preload::mark_book(&plan.cache);
-        }
-    }
-    Ok(recorded_none && !skip)
-}
-
-/// One engine command with its progress lines read; the rest goes to the log.
-fn step(
-    plan: &Plan,
-    args: &[&std::ffi::OsStr],
-    command: &str,
-    priority: u32,
-    log: &std::fs::File,
-    post: &impl Fn(Event),
-) -> Result<bool, String> {
-    let mut cmd = engine(plan);
-    cmd.arg(command).args(args);
-    cmd.creation_flags(CREATE_NO_WINDOW | priority);
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("{}: {e}", plan.engine.display()))?;
-    STEP_PID.store(child.id(), Ordering::Relaxed);
-    if STOPPED.load(Ordering::Relaxed) {
-        // Stop came between two steps.
-        let _ = child.kill();
-    }
-    post(Event::Progress { done: 0, total: 0 });
-    if let Some(out) = child.stdout.take() {
-        let mut log = log.try_clone().ok();
-        // `warm` says how many it has to make first, then counts them.
-        let mut total = 0;
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            // The counts go to the log once a thousand (`warm` says one every 50).
-            let mut keep = true;
-            if let Some((done, of)) = progress(&line) {
-                total = of.unwrap_or(total);
-                post(Event::Progress { done, total });
-                keep = done % 1000 == 0 || of.is_none() || done == 0;
-            }
-            if keep && let Some(log) = log.as_mut() {
-                let _ = writeln!(log, "{line}");
-            }
-        }
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    STEP_PID.store(0, Ordering::Relaxed);
-    if STOPPED.load(Ordering::Relaxed) {
-        return Err(STOPPED_TEXT.into());
-    }
-    Ok(status.success())
-}
-
-/// The engine process of the current preparing step (0: none).
-static STEP_PID: AtomicU32 = AtomicU32::new(0);
-/// Stop was pressed: the steps end, and the next preparation goes on where
-/// this one was (`warm-done.txt`).
+/// Stop was pressed before the game started: it does not start.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 const STOPPED_TEXT: &str = "stopped";
-
-/// Whether Stop was pressed during this work.
-pub fn stopped() -> bool {
-    STOPPED.load(Ordering::Relaxed)
-}
 
 /// Whether a failure is the person's own Stop.
 pub fn is_stop(why: &str) -> bool {
     why == STOPPED_TEXT
 }
 
-/// Ends the preparing step with every process it started (`warm` makes
-/// pipelines in processes of its own).
+/// Stop before the game starts (while the engine's files download).
 pub fn stop() {
     STOPPED.store(true, Ordering::Relaxed);
-    let pid = STEP_PID.load(Ordering::Relaxed);
-    if pid != 0 {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-/// How many of the pipelines the game was seen creating are still to make
-/// for this engine and these settings, and how many there are: (left, known).
-/// None before a first session (nothing written down) or when the engine
-/// cannot say (`warm --count`, which jaxe's `warm` got from us).
-pub fn shaders_left(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Option<(u64, u64)> {
-    if ENGINE_MAKES_PIPELINES_IN_GAME || !cache.join(r"pipelines\known-pipelines.bin").is_file() {
-        return None;
-    }
-    let out = engine_command(engine, game, cfg, cache)
-        .args(["warm", "--count"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().find_map(|l| l.strip_prefix("left "))?;
-    let (left, known) = line.split_once(" of ")?;
-    Some((left.trim().parse().ok()?, known.trim().parse().ok()?))
-}
-
-/// jaxe's progress lines, as (done, total if the line says it):
-/// `warm`'s start ("… 2047 to make, 8 processes"), its count ("1000 of 2047,
-/// 63 s", and "… of 2047 into the pipeline library, 5 s"), and `shaders`'
-/// ("5000 shaders in the cache, 40 s": no total).
-fn progress(line: &str) -> Option<(u64, Option<u64>)> {
-    let line = line.trim();
-    if let Some((done, _)) = line.split_once(" shaders in the cache") {
-        return Some((done.trim().parse().ok()?, None));
-    }
-    if let Some((_, rest)) = line.split_once("; ")
-        && let Some((todo, _)) = rest.split_once(" to make")
-    {
-        return Some((0, Some(todo.trim().parse().ok()?)));
-    }
-    let (done, rest) = line.split_once(" of ")?;
-    let total = rest.split([',', ' ']).next()?;
-    Some((done.trim().parse().ok()?, Some(total.parse().ok()?)))
-}
-
-/// The engine's exit code at the end of the first-load session
-/// (`jaxe_gpu::prime`): the world loaded and the session went quiet.
-const PRIME_DONE: i32 = 83;
-
-/// How the first-load session ended.
-enum Primed {
-    /// It loaded the world (or was skipped: nothing to load it with).
-    Done,
-    /// The player closed it first: its exit code.
-    Closed(Option<i32>),
-}
-
-/// Whether the world is to be loaded once behind the black screen before the
-/// compiling: the list of static samplers is not written yet (a new install, or a
-/// clean of the previous version, which took it), there is no book, or no pipeline
-/// library (a clean: the library holds the pipelines the game drew with, which the
-/// compiling puts there, and what the game checks its static samplers' places against;
-/// 2026-12-03, a clean then Compile all: no library, and 1,972 pipelines compiled in the game).
-fn needs_prime(cache: &Path) -> bool {
-    let pipelines = cache.join("pipelines");
-    let samplers = std::fs::read_to_string(pipelines.join("static-samplers.txt"))
-        .map_or(0, |s| s.lines().skip(1).filter(|l| !l.trim().is_empty()).count());
-    samplers == 0
-        || !pipelines.join("known-pipelines.bin").is_file()
-        || !pipelines.join("host-pipelines.bin").is_file()
-}
-
-/// The first-load session, before the compiling: the game is started once with
-/// `JAXE_PRIME=1`. The player passes the start screens and loads the game; from
-/// the world on, the engine takes over: a black screen with the progress over
-/// it, no sound, and the session ends itself ([`PRIME_DONE`]) once the world is
-/// loaded and no pipeline is being made. It writes the book, the list of static
-/// samplers and the pipelines it drew with, so what is compiled next is what the
-/// game will look up. It plays on a copy of the saves (`prime-data`): the
-/// player's own are never touched by it.
-fn prime(plan: &Plan, post: &impl Fn(Event)) -> Primed {
-    post(Event::Phase(
-        t(
-            "Carregando o mundo uma vez para preparar o jogo · entre no jogo",
-            "Loading the world once to prepare the game · enter the game",
-        )
-        .into(),
-    ));
-    post(Event::Progress { done: 0, total: 0 });
-    let saves = crate::saves::Saves::for_game(&plan.game);
-    let data = settings::local_dir().join("prime-data");
-    if let Err(why) = saves.adopt().and_then(|_| saves.copy_into(&data)) {
-        post(Event::Phase(format!("{} {why}", t("Primeira carregada pulada:", "First load skipped:"))));
-        return Primed::Done;
-    }
-    let log_path = settings::logs_dir().join("prime.log");
-    let mut cmd = engine(plan);
-    cmd.env("JAXE_PRIME", "1")
-        .env("JAXE_DATA_DIR", &data)
-        .arg("run")
-        .arg(plan.game.join(settings::TITLE_EXE))
-        .arg("--execute")
-        .args(["--console", if plan.cfg.series_x { "series-x" } else { "series-s" }]);
-    match std::fs::File::create(&log_path) {
-        Ok(log) => {
-            cmd.stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
-            cmd.stderr(Stdio::from(log));
-        }
-        Err(_) => {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            post(Event::Phase(format!("{} {e}", t("Primeira carregada pulada:", "First load skipped:"))));
-            return Primed::Done;
-        }
-    };
-    // Stop ends it as it ends a preparing step.
-    STEP_PID.store(child.id(), Ordering::Relaxed);
-    let code = child.wait().ok().and_then(|s| s.code());
-    STEP_PID.store(0, Ordering::Relaxed);
-    let _ = std::fs::remove_dir_all(&data);
-    if STOPPED.load(Ordering::Relaxed) || code == Some(PRIME_DONE) {
-        return Primed::Done;
-    }
-    Primed::Closed(code)
 }
 
 fn run(plan: &Plan, post: &impl Fn(Event)) {
@@ -521,13 +134,6 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
         |d| d.join("game.log"),
     );
     let mut cmd = engine(plan);
-    // The reads of this session, for the next start's preload
-    // (`crate::preload::learn`), while there is no plan yet.
-    let trace = crate::preload::wants_trace(&plan.game).then(crate::preload::trace_file);
-    if let Some(trace) = &trace {
-        // (larp has no DirectStorage read log yet: the preload learns nothing from this run.)
-        cmd.env("JAXE_DSTORAGE_LOG", trace);
-    }
     cmd.arg("run")
         .arg(plan.game.join(settings::TITLE_EXE))
         .arg("--execute");
@@ -561,9 +167,6 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
         std::thread::spawn(move || crate::diag::sample(&dir, pid))
     });
     let code = child.wait().ok().and_then(|s| s.code());
-    if let Some(trace) = &trace {
-        crate::preload::learn(&plan.game, trace);
-    }
     if let (Some(dir), Some(sampler)) = (&session, sampler)
         && let Ok(seen) = sampler.join()
     {
@@ -582,7 +185,6 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
                 .and_then(|n| larp::nvprofile::query_heap_mb(&n.to_string_lossy()))
                 .map(|mb| mb.unwrap_or(512));
             let report = crate::crash::explain_with_heap(&log, code, settings::portuguese(), heap_mb);
-            settings::remember_left_out(&plan.cache, &report.leave_out);
             post(Event::Crashed(report));
         }
     }
@@ -621,25 +223,8 @@ pub fn logs_folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_black_screen_comes_after_a_clean_too() {
-        let cache = std::env::temp_dir().join(format!("opti-prime-test-{}", std::process::id()));
-        let pipelines = cache.join("pipelines");
-        std::fs::create_dir_all(&pipelines).unwrap();
-        // A new install: nothing.
-        assert!(super::needs_prime(&cache));
-        // After a clean: the book and the samplers list kept, no library.
-        std::fs::write(pipelines.join("known-pipelines.bin"), b"x").unwrap();
-        std::fs::write(pipelines.join("static-samplers.txt"), "head\nsampler\n").unwrap();
-        assert!(super::needs_prime(&cache));
-        // After a first load: the library too.
-        std::fs::write(pipelines.join("host-pipelines.bin"), b"x").unwrap();
-        assert!(!super::needs_prime(&cache));
-        let _ = std::fs::remove_dir_all(&cache);
-    }
-
-    #[test]
     fn application_control_refusals_are_seen() {
-        let line = "Error: LoadLibraryExW(C:\\x\\victory-image-b99f876b74d4a77f.dll) failed: Uma política de \
+        let line = "Error: LoadLibraryExW(C:\\x\\larp-image-b99f876b74d4a77f.dll) failed: Uma política de \
                     Controle de Aplicativo bloqueou este arquivo. (os error 4551)";
         assert!(super::blocked_by_app_control(line));
         assert!(super::blocked_by_app_control("... (os error 4558)\n"));
@@ -649,20 +234,6 @@ mod tests {
         assert!(!super::blocked_by_app_control("(os error 45510)"));
     }
 
-    #[test]
-    fn progress_lines_parse() {
-        use super::progress;
-        assert_eq!(progress("1000 of 2047, 63 s"), Some((1000, Some(2047))));
-        assert_eq!(progress("2000 of 2338 into the pipeline library, 9 s"), Some((2000, Some(2338))));
-        assert_eq!(
-            progress("84000 pipelines known, 0 made before (3754f297328792b8-opti-vicity), 0 bad; 83950 to make, 8 processes"),
-            Some((0, Some(83950)))
-        );
-        assert_eq!(progress("5000 shaders in the cache, 40 s"), Some((5000, None)));
-        assert_eq!(progress("31000 shaders in the cache, 12 do not translate, 300 s"), Some((31000, None)));
-        assert_eq!(progress("pipeline 12 abcd: the process ended"), None);
-        assert_eq!(progress("x of 3"), None);
-    }
 }
 
 /// NVIDIA's DLSS SDK release whose files are fetched: the version larp's package carries in
@@ -685,12 +256,12 @@ pub fn get_nvidia(post: impl Fn(Event) + Send + 'static) {
     std::thread::spawn(move || post(Event::NvidiaFetched(fetch_nvidia(&post))));
 }
 
-fn system_tool(name: &str) -> PathBuf {
+pub(crate) fn system_tool(name: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     root.join("System32").join(name)
 }
 
-fn quiet(cmd: &mut Command) -> Result<String, String> {
+pub(crate) fn quiet(cmd: &mut Command) -> Result<String, String> {
     let out = cmd
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -705,7 +276,7 @@ fn quiet(cmd: &mut Command) -> Result<String, String> {
 
 /// Fetches `url` into `part` with Windows' `curl.exe`, the bar showing
 /// `before` plus what has come of `total` bytes (`(before, total)`, in MB on the bar).
-fn download(url: &str, part: &Path, (before, total): (u64, u64), post: &impl Fn(Event)) -> Result<(), String> {
+pub(crate) fn download(url: &str, part: &Path, (before, total): (u64, u64), post: &impl Fn(Event)) -> Result<(), String> {
     let mut child = Command::new(system_tool("curl.exe"))
         .args(["--location", "--fail", "--silent", "--show-error", "--output"])
         .arg(part)
@@ -759,7 +330,7 @@ pub fn get_amd(post: impl Fn(Event) + Send + 'static) {
 }
 
 /// The SHA-256 of `path` as lowercase hex, by Windows' `certutil.exe`.
-fn sha256(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256(path: &Path) -> Result<String, String> {
     let out = quiet(Command::new(system_tool("certutil.exe")).arg("-hashfile").arg(path).arg("SHA256"))?;
     sha256_of_certutil(&out).ok_or_else(|| format!("certutil: {}", out.trim()))
 }
@@ -792,6 +363,124 @@ fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
         ("LICENSE.txt", raw("LICENSE.txt")),
         post,
     )
+}
+
+/// Microsoft's Direct3D 12 runtime the engine asks Windows for (the Agility SDK, exported as
+/// `D3D12SDKVersion` 620 and `D3D12SDKPath` `.\D3D12\`): `D3D12Core.dll` of Microsoft's NuGet
+/// package, its size and SHA-256 (the copy tested, signed by Microsoft).
+const D3D12_VERSION: &str = "1.620.2";
+const D3D12_CORE: (u64, &str) = (4_874_024, "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0");
+
+/// The compiled replacement shaders the engine reads (`shader-replace\` beside the launcher): one
+/// zip on a release of its own in this repository, made by `scripts\build-launcher.ps1 -Package`,
+/// which writes `shader-replace.txt` (its release tag, size and SHA-256).
+const SHADER_REPLACE: &str = include_str!("../shader-replace.txt");
+const RELEASES: &str = "https://github.com/FlaMeCr0Wn/project-opti/releases/download";
+
+/// What the engine needs beside the launcher and is not there yet.
+pub fn engine_files_missing() -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !settings::d3d12_ready() {
+        missing.push("D3D12");
+    }
+    if settings::shader_replace_dir().is_none() {
+        missing.push("shader-replace");
+    }
+    missing
+}
+
+/// Fetches what [`engine_files_missing`] names: Direct3D 12 from Microsoft's NuGet and the
+/// replacement shaders from this repository's release, each checked by size and SHA-256.
+fn ensure_engine_files(post: &impl Fn(Event)) -> Result<(), String> {
+    let missing = engine_files_missing();
+    if missing.contains(&"D3D12") {
+        fetch_d3d12(post)?;
+    }
+    if missing.contains(&"shader-replace") {
+        fetch_shader_replace(post)?;
+    }
+    Ok(())
+}
+
+fn launcher_dir() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .ok_or_else(|| "no launcher folder".to_owned())
+}
+
+fn fetch_d3d12(post: &impl Fn(Event)) -> Result<(), String> {
+    post(Event::Phase(t("Baixando o Direct3D 12 da Microsoft", "Getting Direct3D 12 from Microsoft").to_owned()));
+    post(Event::Progress { done: 0, total: 0 });
+    let into = launcher_dir()?.join("D3D12");
+    std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
+    let url = format!(
+        "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/{D3D12_VERSION}/microsoft.direct3d.d3d12.{D3D12_VERSION}.nupkg"
+    );
+    let package = into.join("package.part");
+    let unpacked = into.join("unpacked");
+    let result = (|| {
+        download(&url, &package, (0, 0), post)?;
+        let _ = std::fs::remove_dir_all(&unpacked);
+        std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+        // A NuGet package is a zip: Windows' tar.exe reads it.
+        quiet(
+            Command::new(system_tool("tar.exe"))
+                .arg("-xf")
+                .arg(&package)
+                .arg("-C")
+                .arg(&unpacked)
+                .args(["build/native/bin/x64/D3D12Core.dll", "LICENSE.txt"]),
+        )
+        .map_err(|e| format!("tar.exe: {e}"))?;
+        let dll = unpacked.join(r"build\native\bin\x64\D3D12Core.dll");
+        let (size, hash) = D3D12_CORE;
+        if !(std::fs::metadata(&dll).is_ok_and(|m| m.len() == size) && sha256(&dll).is_ok_and(|h| h == hash)) {
+            return Err(format!("D3D12Core.dll: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
+        }
+        std::fs::rename(&dll, into.join("D3D12Core.dll")).map_err(|e| e.to_string())?;
+        let _ = std::fs::rename(unpacked.join("LICENSE.txt"), into.join("microsoft-d3d12-license.txt"));
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&package);
+    let _ = std::fs::remove_dir_all(&unpacked);
+    result
+}
+
+/// `SHADER_REPLACE`'s `tag=`, `size=` and `sha256=` lines.
+fn shader_replace_release(text: &str) -> Option<(&str, u64, &str)> {
+    let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=').map(str::trim));
+    let tag = field("tag").filter(|t| !t.is_empty())?;
+    let size = field("size")?.parse().ok()?;
+    let hash = field("sha256").filter(|h| h.len() == 64)?;
+    Some((tag, size, hash))
+}
+
+fn fetch_shader_replace(post: &impl Fn(Event)) -> Result<(), String> {
+    let (tag, size, hash) = shader_replace_release(SHADER_REPLACE).ok_or_else(|| {
+        t("os shaders do motor não estão publicados para esta versão", "the engine's shaders are not published for this version").to_owned()
+    })?;
+    post(Event::Phase(t("Baixando os shaders do motor", "Getting the engine's shaders").to_owned()));
+    let base = launcher_dir()?;
+    let zip = base.join("shader-replace.zip.part");
+    let unpacked = base.join("shader-replace.part");
+    let result = (|| {
+        download(&format!("{RELEASES}/{tag}/shader-replace.zip"), &zip, (0, size), post)?;
+        if !(std::fs::metadata(&zip).is_ok_and(|m| m.len() == size) && sha256(&zip).is_ok_and(|h| h == hash)) {
+            return Err(format!("shader-replace.zip: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
+        }
+        let _ = std::fs::remove_dir_all(&unpacked);
+        std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+        quiet(Command::new(system_tool("tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&unpacked))
+            .map_err(|e| format!("tar.exe: {e}"))?;
+        // The folder is the launcher's own (a copy without compiled shaders is not one the engine reads).
+        let into = base.join("shader-replace");
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::rename(&unpacked, &into).map_err(|e| e.to_string())
+    })();
+    let _ = std::fs::remove_file(&zip);
+    let _ = std::fs::remove_dir_all(&unpacked);
+    result
 }
 
 /// Fetches `files` (name, size, SHA-256) into `folder` beside the launcher, each from
@@ -841,26 +530,6 @@ mod nvidia_tests {
     use super::*;
 
     #[test]
-    fn prepare_takes_the_cores_the_cpu_choice_gives_as_far_as_the_ram_goes() {
-        const GB: u64 = 1 << 30;
-        // Medium: half. 16 threads, 22 GB free: 8.
-        assert_eq!(prepare_jobs(16, 22 * GB, "medium"), 8);
-        assert_eq!(prepare_jobs(8, 22 * GB, "medium"), 4);
-        // 16 threads, 6 GB free: 4.
-        assert_eq!(prepare_jobs(16, 6 * GB, "medium"), 4);
-        // Little of either: two all the same.
-        assert_eq!(prepare_jobs(4, GB, "medium"), 2);
-        assert_eq!(prepare_jobs(2, 64 * GB, "medium"), 2);
-        // Low: a quarter, at idle priority; high: all but two.
-        assert_eq!(prepare_jobs(16, 22 * GB, "low"), 4);
-        assert_eq!(prepare_jobs(16, 22 * GB, "high"), 14);
-        assert_eq!(prepare_jobs(16, 6 * GB, "high"), 4);
-        assert_eq!(prepare_jobs(4, 22 * GB, "low"), 2);
-        assert_eq!(prepare_priority("low"), IDLE_PRIORITY_CLASS);
-        assert_eq!(prepare_priority("medium"), BELOW_NORMAL_PRIORITY_CLASS);
-    }
-
-    #[test]
     fn certutil_hash_is_read_with_or_without_spaces() {
         let hash = "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace";
         let new = format!("SHA256 hash of x.dll:
@@ -875,5 +544,13 @@ CertUtil: ok
 ")).as_deref(), Some(hash));
         assert_eq!(sha256_of_certutil("CertUtil: -hashfile command FAILED: 0x80070002
 "), None);
+    }
+
+    #[test]
+    fn the_shader_release_is_read_only_when_complete() {
+        let hash = "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0";
+        let text = format!("# note\ntag=shaders-1\nsize=123\nsha256={hash}\n");
+        assert_eq!(shader_replace_release(&text), Some(("shaders-1", 123, hash)));
+        assert_eq!(shader_replace_release("tag=\nsize=\nsha256=\n"), None);
     }
 }

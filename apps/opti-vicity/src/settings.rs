@@ -1,6 +1,5 @@
 //! What the launcher remembers, where things are, and the settings the game
-//! runs with (jaxe's `scripts/play-nvidia.ps1` set since 2026-12-02: the engine
-//! is jaxe's, and our changes go in one by one, measured).
+//! runs with (the `LARP_*` switches larp reads; our changes to it go in one by one, measured).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -23,62 +22,45 @@ pub fn t(pt: &'static str, en: &'static str) -> &'static str {
     if portuguese() { pt } else { en }
 }
 
-/// The launcher's settings, kept in `%LOCALAPPDATA%\opti-vicity\launcher.ini`.
+/// The launcher's settings, kept in `%LOCALAPPDATA%\opti-vicity\launcher.ini`. Each one becomes
+/// an engine switch ([`environment`]); what the launcher has no row for stays the engine's own (its
+/// F10 menu).
 #[derive(Clone, Debug)]
 pub struct Config {
     pub game: Option<PathBuf>,
+    /// The console the title runs as (`--console series-x` or `series-s`).
     pub series_x: bool,
+    /// The engine's performance panel from the start (`LARP_PERF_OVERLAY`; F9 shows and hides it).
     pub overlay: bool,
-    /// The overlay's look: "panel" (the box at the top-left), "bar" (one line
-    /// across the top) or "detailed" (the box with what the frame costs): the
-    /// previous engine's overlay, ported into jaxe's in place of its F3 panel
-    /// (`JAXE_OVERLAY`, `JAXE_OVERLAY_STYLE`).
-    pub overlay_style: String,
-    /// An 8 GB card: the top texture level was dropped (the previous engine;
-    /// jaxe has no such switch yet, it sizes by the card it finds).
+    /// An 8 GB card: the top texture level dropped (`LARP_TEXTURE_DETAIL`).
     pub small_card: bool,
-    /// Mouse look speed (`JAXE_MOUSE_SENSITIVITY`; 0 = mouse look off).
+    /// Mouse look speed (`LARP_MOUSE_SENS`).
     pub mouse: f32,
-    /// Diagnostic mode: the detailed log, every long frame, and a sample a
-    /// second of memory and disk, with F8 marking the hitches felt
+    /// Diagnostic mode: a sample a second of memory and disk, with F8 marking the hitches felt
     /// (`logs\diag\<date_time>\`).
     pub diagnostic: bool,
-    /// Who upscales: "game" (automatic: larp's default, DLSS on a card that has it, else FSR,
-    /// where their files are, its F10 menu free), "fsr" (AMD FSR 3.1 for PC) or "dlss" (NVIDIA
-    /// DLSS, RTX cards, with NVIDIA's files), fixed for the run.
+    /// Who upscales: "game" (automatic: the engine's default, DLSS on a card that has it, else
+    /// FSR, where their files are, its F10 menu free), "fsr" (AMD FSR) or "dlss" (NVIDIA DLSS, RTX
+    /// cards, with NVIDIA's files), fixed for the run (`LARP_UPSCALER`).
     pub upscaler: String,
     /// The upscaler's mode with "fsr" or "dlss" (`LARP_UPSCALER_SCALE`): native, quality,
     /// balanced, performance, ultraperformance.
     pub render_scale: String,
-    /// Frame generation: "0" (off), "amd" (AMD FSR 3, 2x) or "2" to "6" (DLSS, RTX 40 and later).
+    /// Frame generation: "0" (off), "amd" (AMD FSR, 2x) or "2" to "6" (DLSS, RTX 40 and later; the
+    /// engine goes to 4x) (`LARP_FRAME_GENERATOR`, `LARP_FRAME_GENERATION`).
     pub framegen: String,
-    /// (No switch on screen; on by default since the WIP after d793db2, where it
-    /// took most of the hitches away) The title's GPU view kept unmapped until
-    /// touched (the previous engine; not in jaxe's yet, PENDENTES 0.4).
-    pub lazy_gpu_view: bool,
-    /// Play without preparing the pipelines first (the ~83k the game was seen
-    /// creating, and the black-screen first load): each is compiled in play
-    /// the first time it is drawn with. The shaders are still translated.
-    pub skip_prepare: bool,
-    /// How far away the world keeps full detail (`JAXE_LOD_SCALE`): "performance" (0.5,
-    /// jaxe's recommended), "balanced" (0.75) or "high" (1, the console's).
-    pub world_detail: String,
-    /// The picture on Series S: "720" (the game's own 720p, 2/3), "0.7" (756p) or "native"
-    /// (1080p; with DLSS, DLAA). No other scale: the Series S profile crashes on loading.
-    pub picture: String,
-    /// The game's ray tracing with larp's engine: "hardware" (on, the card's ray-tracing cores,
-    /// as larp plays; the default) or "off" (`LARP_RT=off`, our switch: the rays' part of the
-    /// picture goes, for frames). "software" (jaxe's) is taken as on.
+    /// The game's ray tracing: "hardware" (on, the default) or "off" (`LARP_RT=off`, our switch:
+    /// the rays' part of the picture goes, for frames).
     pub ray_tracing: String,
-    /// NVIDIA Reflex with DLSS frame generation (`JAXE_FG_REFLEX=0` when off).
+    /// NVIDIA Reflex (`LARP_REFLEX=off` when off).
     pub reflex: bool,
-    /// The game's own motion blur (off: its first pass is skipped, as jaxe plays).
-    pub motion_blur: bool,
-    /// A window with a border instead of borderless over the whole screen (Alt+Enter switches).
+    /// A window with a border instead of borderless over the whole screen (`LARP_DISPLAY_MODE`).
     pub windowed: bool,
-    /// How much of the CPU compiling everything takes (the Play dialog's second page): "low",
-    /// "medium" (the default) or "high" (`work::prepare_jobs`).
-    pub prepare_cpu: String,
+    /// The game's frame-rate cap (`LARP_FRAME_RATE`): "60" (the default) or "30".
+    pub frame_rate: String,
+    /// The button prompts on screen (`LARP_PROMPTS`): "auto" (by what is plugged in, the default),
+    /// "xbox", "playstation" or "keys" (the PC keyboard's).
+    pub prompts: String,
 }
 
 impl Default for Config {
@@ -87,22 +69,17 @@ impl Default for Config {
             game: None,
             series_x: false,
             overlay: true,
-            overlay_style: "panel".into(),
             small_card: false,
             mouse: 1.0,
             diagnostic: false,
             upscaler: "game".into(),
             render_scale: "quality".into(),
             framegen: "0".into(),
-            lazy_gpu_view: true,
-            skip_prepare: false,
-            world_detail: "performance".into(),
-            picture: "720".into(),
             ray_tracing: "hardware".into(),
             reflex: true,
-            motion_blur: false,
             windowed: false,
-            prepare_cpu: "medium".into(),
+            frame_rate: "60".into(),
+            prompts: "auto".into(),
         }
     }
 }
@@ -123,115 +100,56 @@ impl Config {
                 "game" if !value.is_empty() => cfg.game = Some(PathBuf::from(value)),
                 "series_x" => cfg.series_x = on,
                 "overlay" => cfg.overlay = on,
-                "overlay_style" if !value.is_empty() => cfg.overlay_style = value.to_ascii_lowercase(),
                 "small_card" => cfg.small_card = on,
                 "mouse" => cfg.mouse = value.parse().unwrap_or(1.0),
                 "diagnostic" => cfg.diagnostic = on,
                 "upscaler" if !value.is_empty() => cfg.upscaler = value.to_ascii_lowercase(),
                 "render_scale" if !value.is_empty() => cfg.render_scale = value.to_ascii_lowercase(),
                 "framegen" if !value.is_empty() => cfg.framegen = value.to_ascii_lowercase(),
-                "lazy_gpu_view" => cfg.lazy_gpu_view = on,
-                "skip_prepare" => cfg.skip_prepare = on,
-                "world_detail" | "picture" | "ray_tracing" | "reflex" | "motion_blur" | "windowed" | "prepare_cpu" => {
+                _ => {
                     cfg.choose(key, value);
                 }
-                _ => {}
             }
         }
-        cfg.take_menu_choices();
         cfg
     }
 
-    /// The F1 menu saves into [`menu_file`]; what of it the launcher has a
-    /// setting for (the console, the overlay, frame generation) becomes the
-    /// launcher's setting and leaves the file, so the two never disagree.
-    fn take_menu_choices(&mut self) {
-        let path = menu_file();
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let mut taken = false;
-        let mut kept = String::new();
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else {
-                kept.push_str(line);
-                kept.push_str("\r\n");
-                continue;
-            };
-            match key {
-                "JAXE_MENU_CONSOLE" if !value.is_empty() => self.series_x = value == "series-x",
-                "JAXE_OVERLAY" => self.overlay = value != "0",
-                "JAXE_OVERLAY_STYLE" => self.overlay_style = if value.is_empty() { "panel".into() } else { value.to_ascii_lowercase() },
-                // jaxe's own panel, which our overlay replaced: a line saved before goes.
-                "JAXE_PANEL" => {}
-                "JAXE_FRAME_GEN" if matches!(value, "2" | "3" | "4" | "5" | "6") => self.framegen = value.into(),
-                "JAXE_FRAME_GEN" if self.framegen != "amd" => self.framegen = "0".into(),
-                "JAXE_FSR_FRAMEGEN" if value == "1" => self.framegen = "amd".into(),
-                "JAXE_FSR_FRAMEGEN" if self.framegen == "amd" => self.framegen = "0".into(),
-                "JAXE_MENU_CONSOLE" | "JAXE_FRAME_GEN" | "JAXE_FSR_FRAMEGEN" => {}
-                _ => {
-                    kept.push_str(line);
-                    kept.push_str("\r\n");
-                    continue;
-                }
-            }
-            taken = true;
-        }
-        if taken {
-            self.save();
-            let _ = std::fs::write(&path, kept);
-        }
-    }
-
-    /// Sets one of the options from jaxe's launcher of 2026-12-03 (the settings card, the
-    /// file); a value it does not know leaves the option as it is. Whether it was one.
+    /// Sets one of the options (the settings card, the file); a value it does not know leaves the
+    /// option as it is. Whether it was one.
     pub fn choose(&mut self, key: &str, value: &str) -> bool {
         let value = value.trim().to_ascii_lowercase();
         let on = value == "1";
         match key {
-            "world_detail" if matches!(value.as_str(), "performance" | "balanced" | "high") => self.world_detail = value,
-            "picture" if matches!(value.as_str(), "720" | "0.7" | "native") => self.picture = value,
-            // larp has hardware ray tracing only: jaxe's "software" is on.
             "ray_tracing" if matches!(value.as_str(), "off" | "hardware") => self.ray_tracing = value,
-            "ray_tracing" if value == "software" => self.ray_tracing = "hardware".into(),
             "reflex" => self.reflex = on,
-            "motion_blur" => self.motion_blur = on,
             "windowed" => self.windowed = on,
-            "prepare_cpu" if matches!(value.as_str(), "low" | "medium" | "high") => self.prepare_cpu = value,
+            "frame_rate" if matches!(value.as_str(), "30" | "60") => self.frame_rate = value,
+            "prompts" if matches!(value.as_str(), "auto" | "xbox" | "playstation" | "keys") => self.prompts = value,
             _ => return false,
         }
         true
     }
 
     pub fn save(&self) {
-        let game = self
-            .game
-            .as_ref()
-            .map(|g| g.display().to_string())
-            .unwrap_or_default();
-        let text = format!(
-            "game={game}\nseries_x={}\noverlay={}\noverlay_style={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\nskip_prepare={}\n",
-            u8::from(self.series_x),
-            u8::from(self.overlay),
-            self.overlay_style,
-            u8::from(self.small_card),
-            self.mouse,
-            u8::from(self.diagnostic),
-            self.upscaler,
-            self.render_scale,
-            self.framegen,
-            u8::from(self.lazy_gpu_view),
-            u8::from(self.skip_prepare)
-        ) + &format!(
-            "world_detail={}\npicture={}\nray_tracing={}\nreflex={}\nmotion_blur={}\nwindowed={}\nprepare_cpu={}\n",
-            self.world_detail,
-            self.picture,
-            self.ray_tracing,
-            u8::from(self.reflex),
-            u8::from(self.motion_blur),
-            u8::from(self.windowed),
-            self.prepare_cpu
-        );
+        let game = self.game.as_ref().map(|g| g.display().to_string()).unwrap_or_default();
+        let lines = [
+            format!("game={game}"),
+            format!("series_x={}", u8::from(self.series_x)),
+            format!("overlay={}", u8::from(self.overlay)),
+            format!("small_card={}", u8::from(self.small_card)),
+            format!("mouse={}", self.mouse),
+            format!("diagnostic={}", u8::from(self.diagnostic)),
+            format!("upscaler={}", self.upscaler),
+            format!("render_scale={}", self.render_scale),
+            format!("framegen={}", self.framegen),
+            format!("ray_tracing={}", self.ray_tracing),
+            format!("reflex={}", u8::from(self.reflex)),
+            format!("windowed={}", u8::from(self.windowed)),
+            format!("frame_rate={}", self.frame_rate),
+            format!("prompts={}", self.prompts),
+        ];
         let _ = std::fs::create_dir_all(local_dir());
-        let _ = std::fs::write(config_file(), text);
+        let _ = std::fs::write(config_file(), lines.join("\n") + "\n");
     }
 }
 
@@ -252,8 +170,7 @@ pub fn logs_dir() -> PathBuf {
 }
 
 /// Translated shaders, the list of the pipelines the game created and their
-/// blobs, of larp's engine: `cache-larp`, beside jaxe's `cache-jaxe` and the
-/// previous engine's `cache` (other translators, so nothing of them is reused).
+/// blobs, of larp's engine: `cache-larp`.
 pub fn cache_dir() -> PathBuf {
     let cache = local_dir().join("cache-larp");
     let _ = std::fs::create_dir_all(&cache);
@@ -267,6 +184,15 @@ pub fn shader_replace_dir() -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join("shader-replace"))
         .find(|d| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "dxil")))
+}
+
+/// Whether Microsoft's Direct3D 12 runtime is in `D3D12\` beside this exe, where the engine asks
+/// Windows to load it from (`work::fetch_d3d12` puts it there).
+pub fn d3d12_ready() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(r"D3D12\D3D12Core.dll")))
+        .is_some_and(|p| p.is_file())
 }
 
 /// The engine: this exe itself (it runs the engine when given an engine
@@ -292,85 +218,12 @@ pub fn game_folder(path: &Path) -> Option<PathBuf> {
     folder.join(TITLE_EXE).is_file().then_some(folder)
 }
 
-/// What the cache says about this engine build: shaders and pipelines made
-/// ahead for it, marked by the engine file's size and date. (jaxe's `warm`
-/// keeps what it made by the translation's fingerprint, `warm-done.txt`, so a
-/// new build that translates the same makes nothing again: the Prepare it
-/// brings is quick.)
-pub fn engine_stamp(engine: &Path) -> String {
-    let meta = std::fs::metadata(engine).ok();
-    let len = meta.as_ref().map_or(0, |m| m.len());
-    let modified = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    format!("{len}:{modified}:{PREPARED_FOR}")
-}
-
-/// Settings that change the translations (and so the pipelines): a new value
-/// here has the next Play prepare again, as a new engine does.
-const PREPARED_FOR: &str = "j1";
-
-pub fn stamp_file(cache: &Path) -> PathBuf {
-    cache.join("opti-prepared.txt")
-}
-
-/// The programs a driver ended the game making (one 16-digit hash a line).
-/// (jaxe's engine has no switch to leave programs out yet: kept for when
-/// that is ported.) Deleting the file forgets them.
-pub fn left_out_file(cache: &Path) -> PathBuf {
-    cache.join("leave-out.txt")
-}
-
-fn left_out(cache: &Path) -> Vec<String> {
-    std::fs::read_to_string(left_out_file(cache))
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .collect()
-}
-
-/// Adds `hashes` to [`left_out_file`]; the ones that were not there yet.
-pub fn remember_left_out(cache: &Path, hashes: &[String]) -> Vec<String> {
-    let mut all = left_out(cache);
-    let new: Vec<String> = hashes.iter().filter(|h| !all.contains(h)).cloned().collect();
-    if !new.is_empty() {
-        all.extend(new.iter().cloned());
-        let _ = std::fs::create_dir_all(cache);
-        let _ = std::fs::write(left_out_file(cache), all.join("\n") + "\n");
-    }
-    new
-}
-
-/// What a Prepare was made for: the engine ([`engine_stamp`]) and the ray tracing picked,
-/// whose shaders translate otherwise (a new choice has the next Play prepare again).
-pub fn prepared_stamp(engine: &Path, cfg: &Config) -> String {
-    match cfg.ray_tracing.as_str() {
-        "off" => engine_stamp(engine),
-        rt => format!("{}:rt-{rt}", engine_stamp(engine)),
-    }
-}
-
-pub fn prepared(engine: &Path, cache: &Path, cfg: &Config) -> bool {
-    std::fs::read_to_string(stamp_file(cache)).is_ok_and(|s| s.trim() == prepared_stamp(engine, cfg))
-}
-
-/// Where jaxe's F1 menu saved what was changed in it. larp's menu (F10) keeps its choices in
-/// `settings.ini` beside the saves; this file is only read for the launcher's own choices
-/// it took over from jaxe's (`Config::take_menu_choices`).
-pub fn menu_file() -> PathBuf {
-    local_dir().join("jaxe-settings.txt")
-}
-
 /// The settings larp's `bin\launch.ps1` starts the game with (the same in v1.1.2 and v1.1.8): its
 /// frame rate from `options.ini` (60), DualSense triggers, the prompts picked by what is
 /// plugged in, and the trainer page for mods. The rest is larp's own default, or its F10
 /// menu's choice (kept in `settings.ini` beside the saves).
 const PLAY: &[(&str, &str)] = &[
-    ("LARP_FRAME_RATE", "60"),
     ("LARP_DS_TRIGGERS", "1"),
-    ("LARP_PROMPTS", "auto"),
     ("LARP_TRAINER", "1"),
 ];
 
@@ -396,6 +249,8 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     put(&mut set, "LARP_DLSS_PATH", dlss_dir().map(|d| d.display().to_string()));
     put(&mut set, "LARP_FSR_PATH", fidelityfx_dir().map(|d| d.display().to_string()));
     put(&mut set, "LARP_SHADER_REPLACE", shader_replace_dir().map(|d| d.display().to_string()));
+    put(&mut set, "LARP_FRAME_RATE", Some(cfg.frame_rate.clone()));
+    put(&mut set, "LARP_PROMPTS", Some(cfg.prompts.clone()));
     // The upscaler: the launcher's "game" leaves larp's own default (DLSS where the card has it,
     // else FSR, where their files are; mode performance, 0.5) and its F10 menu free, as larp's
     // package plays. DLSS or FSR picked here is fixed for the run, with the launcher's mode.
@@ -442,7 +297,7 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     if cfg.small_card {
         put(&mut set, "LARP_TEXTURE_DETAIL", Some("1 level down".into()));
     }
-    // Inherited LARP_* (and JAXE_*, VICTORY_*) variables never reach the engine (`work::engine`),
+    // Inherited engine variables never reach the engine (`work::engine`),
     // so an engine switch under measurement goes in [`test_env_file`].
     for (key, value) in test_environment() {
         put(&mut set, &key, Some(value));
@@ -475,9 +330,7 @@ fn test_environment() -> Vec<(String, String)> {
         .filter(|(_, v)| !v.is_empty())
         .collect()
 }
-/// `NAME=value` lines of engine switches (`LARP_` names only: the earlier engines'
-/// `JAXE_` and `VICTORY_` tests in an old `test-env.txt` are not this engine's, even where
-/// a name is the same), `#` starting a note. Values may be empty.
+/// `NAME=value` lines of engine switches (`LARP_` names only), `#` starting a note. Values may be empty.
 fn read_settings(text: &str) -> Vec<(String, String)> {
     text.lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
@@ -521,10 +374,6 @@ pub fn dlss_dir() -> Option<PathBuf> {
     near().into_iter().map(|d| d.join("dlss")).find(|d| d.join("nvngx_dlss.dll").is_file())
 }
 
-/// Whether this exe can upscale with DLSS: always with larp's engine, which loads DLSS's
-/// core from NVIDIA's driver at run time (NVIDIA's model files are fetched by the launcher's
-/// button, never shipped).
-pub const DLSS_BUILT: bool = true;
 
 /// Whether the setting `key` may be set to `value`: AMD FSR (as the upscaler
 /// or its frame generation) only once its files are fetched, DLSS likewise.
@@ -535,7 +384,7 @@ pub fn can_pick(key: &str, value: &str) -> bool {
 fn pickable(key: &str, value: &str, fsr: bool, dlss: bool) -> bool {
     match (key, value) {
         ("upscaler", "fsr") | ("framegen", "amd") => fsr,
-        ("upscaler", "dlss") => dlss && DLSS_BUILT,
+        ("upscaler", "dlss") => dlss,
         ("framegen", "2" | "3" | "4" | "5" | "6") => dlss,
         _ => true,
     }
@@ -558,7 +407,7 @@ pub fn resolved(cfg: &Config) -> (&'static str, String) {
     } else if dlss_fg && upscaler == "fsr" {
         upscaler = "dlss";
     }
-    if upscaler == "dlss" && !(nvidia && DLSS_BUILT) {
+    if upscaler == "dlss" && !nvidia {
         upscaler = if fsr { "fsr" } else { "game" };
     }
     if upscaler == "fsr" && !fsr {
@@ -573,8 +422,7 @@ pub fn resolved(cfg: &Config) -> (&'static str, String) {
 }
 
 /// The first hardware graphics adapter, the one the engine runs on: whether
-/// it is AMD's, and its own memory in bytes (0 unknown). (jaxe's play set used it;
-/// kept for larp's per-card choices to come.)
+/// it is AMD's, and its own memory in bytes (0 unknown). (Kept for per-card choices to come.)
 #[allow(dead_code)]
 fn first_card() -> (bool, u64) {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
@@ -624,7 +472,7 @@ mod tests {
         assert!(pickable("upscaler", "fsr", true, false) && pickable("framegen", "amd", true, false));
         assert!(!pickable("upscaler", "dlss", true, false) && !pickable("framegen", "4", true, false));
         // NVIDIA's only.
-        assert_eq!(pickable("upscaler", "dlss", false, true), super::DLSS_BUILT);
+        assert!(pickable("upscaler", "dlss", false, true));
         assert!(pickable("framegen", "6", false, true));
         assert!(!pickable("upscaler", "fsr", false, true));
         // Other settings are never held back.
@@ -638,8 +486,12 @@ mod tests {
         assert_eq!(cfg.ray_tracing, "hardware");
         assert!(!cfg.choose("ray_tracing", "path"));
         assert_eq!(cfg.ray_tracing, "hardware");
-        assert!(!cfg.choose("picture", "0.6"));
-        assert!(cfg.choose("picture", "0.7"));
+        assert!(!cfg.choose("frame_rate", "45"));
+        assert!(cfg.choose("frame_rate", "30"));
+        assert_eq!(cfg.frame_rate, "30");
+        assert!(!cfg.choose("prompts", "nintendo"));
+        assert!(cfg.choose("prompts", "PlayStation"));
+        assert_eq!(cfg.prompts, "playstation");
         assert!(cfg.choose("reflex", "0"));
         assert!(!cfg.reflex);
         assert!(!cfg.choose("series_x", "1"));
@@ -647,7 +499,7 @@ mod tests {
 
     #[test]
     fn settings_lines_take_only_engine_switches() {
-        let text = "# heap\nLARP_PRELOAD_THREADS = 8\n\nPATH=x\nLARP_=1\nlarp_low=1\nJAXE_WC_BAR=1 # jaxe\nLARP_UPSCALER=\nno equals\n";
+        let text = "# heap\nLARP_PRELOAD_THREADS = 8\n\nPATH=x\nLARP_=1\nlarp_low=1\nOLD_ENGINE_X=1 # old\nLARP_UPSCALER=\nno equals\n";
         assert_eq!(
             read_settings(text),
             [

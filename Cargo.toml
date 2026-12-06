@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-# Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
 
 [workspace.package]
 version = "0.1.0"
@@ -47,8 +45,6 @@ tempfile = "3.27.0"
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
-# The Lua modding API (jaxe's, unused by larp): Lua 5.4 built from source (MIT).
-mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

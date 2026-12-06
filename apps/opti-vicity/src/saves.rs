@@ -1,12 +1,11 @@
 //! The game's saves, in the launcher's own data folder
-//! (`%LOCALAPPDATA%\opti-vicity\data`), not in `%LOCALAPPDATA%\victory\data`
-//! where every other build of the engine writes: another build can never
-//! write over them, and the launcher knows exactly where they are.
+//! (`%LOCALAPPDATA%\opti-vicity\data`): another program can never write over them, and the
+//! launcher knows exactly where they are.
 //!
 //! The engine keeps them at `<data>\<title id>\saves\<user>\<configuration>\`,
 //! one folder per container (see larp-hle's xgamesave). The first time,
-//! the saves (and the title's storage, its settings) in the shared folder
-//! are copied here; that folder is only read, never changed.
+//! saves (and the title's storage, its settings) left by VIctory builds in
+//! `%LOCALAPPDATA%\victory\data` are copied here; that folder is only read.
 //!
 //! A save from someone else comes as an archive (zip, rar or 7z, opened
 //! with the `tar.exe` Windows has). It may hold any level of that tree:
@@ -23,23 +22,17 @@ use crate::settings;
 const USER: &str = "0009000000000001";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Where the engine keeps its data when the launcher starts it (a
-/// `LARP_DATA_DIR`, or the earlier engines' `JAXE_DATA_DIR` / `VICTORY_DATA_DIR`, set by the person wins).
+/// Where the engine keeps its data when the launcher starts it (a `LARP_DATA_DIR` set by the
+/// person wins).
 pub fn data_dir() -> PathBuf {
     chosen_data_dir().unwrap_or_else(|| settings::local_dir().join("data"))
 }
 
 fn chosen_data_dir() -> Option<PathBuf> {
-    std::env::var_os("LARP_DATA_DIR")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("JAXE_DATA_DIR"))
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("VICTORY_DATA_DIR"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    std::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// The data folder all engine builds share by default.
+/// The data folder VIctory builds share by default: saves there are copied here once.
 fn shared_data_dir() -> Option<PathBuf> {
     if chosen_data_dir().is_some() {
         return None; // the person chose; nothing to bring over
@@ -145,24 +138,6 @@ impl Saves {
         }
         std::fs::rename(&staged, self.data.join(&self.title)).map_err(|e| e.to_string())?;
         Ok(true)
-    }
-
-    /// A copy of this title's saves and storage in the data folder `to`
-    /// (emptied first), for the first-load session (`crate::work`), which
-    /// loads the world from it: whatever that session writes (an autosave,
-    /// settings) lands in the copy, and the saves here are only read.
-    // (No first-load session with jaxe's engine yet: kept for when it comes back.)
-    #[allow(dead_code)]
-    pub fn copy_into(&self, to: &Path) -> Result<(), String> {
-        let _ = std::fs::remove_dir_all(to);
-        let here = self.data.join(&self.title);
-        for part in ["saves", "storage"] {
-            let from = here.join(part);
-            if from.is_dir() {
-                copy_dir(&from, &to.join(&self.title).join(part)).map_err(|e| format!("{}: {e}", from.display()))?;
-            }
-        }
-        std::fs::create_dir_all(to).map_err(|e| e.to_string())
     }
 
     /// Puts the save in `archive` in place of the one here, which is moved
@@ -373,23 +348,6 @@ mod tests {
 
     /// The first-load session's copy holds the saves; writing to it leaves
     /// the saves here as they were.
-    #[test]
-    fn the_first_load_copy_is_apart_from_the_saves() {
-        let temp = Temp::new("prime");
-        let ours = temp.0.join("data");
-        let config = ours.join(r"7952987A\saves").join(USER).join(SCID);
-        save(&config, "mine");
-        let saves = Saves::at(ours.clone(), None, "7952987A".into());
-        let copy = temp.0.join("prime");
-        std::fs::create_dir_all(copy.join("old")).unwrap();
-        saves.copy_into(&copy).unwrap();
-        assert!(!copy.join("old").exists(), "emptied first");
-        let copied = copy.join(r"7952987A\saves").join(USER).join(SCID);
-        assert_eq!(read(&copied), "mine");
-        save(&copied, "autosave");
-        assert_eq!(read(&config), "mine");
-    }
-
     fn zip(of: &Path, name: &str, out: &Path) {
         let ok = Command::new(r"C:\Windows\System32\tar.exe")
             .arg("-a")

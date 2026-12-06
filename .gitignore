@@ -9,10 +9,6 @@
 
 # Build output
 /target/
-/tests/fixtures/*/target/
-
-# Local configuration (contains paths to YOUR files)
-/jaxe.toml
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
@@ -46,7 +42,7 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/jaxe-formats/src/bcpack-tables.bin
+!/crates/larp-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -78,10 +74,8 @@ Thumbs.db
 .DS_Store
 /target-next
 
-# NVIDIA's own files (scripts/get-nvidia-sdks.ps1 fetches them from NVIDIA; never part of this repository)
+# Vendor files the launcher downloads beside the exe (never part of this repository)
 /nvidia-sdk/
-# What the F1 menu saved
-/jaxe-settings.txt
 # opti-vicity: our own build folders and local test files
 /target-share/
 /target-diag/

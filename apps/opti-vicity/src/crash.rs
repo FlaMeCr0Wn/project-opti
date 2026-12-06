@@ -11,28 +11,6 @@ pub struct Report {
     pub short: String,
     /// The whole notice: the cause, what to try and the log's lines.
     pub detail: String,
-    /// The programs whose pipeline the driver was making when the game
-    /// stopped ([`left_out_programs`]): the launcher leaves them out next time.
-    pub leave_out: Vec<String>,
-}
-
-/// The programs (16-digit hashes) of the host pipeline the stopped thread
-/// was making, from the engine's "while making the host pipeline of
-/// [compute 240cb516c1af0bc3]" under the last unhandled exception.
-pub fn left_out_programs(log: &str) -> Vec<String> {
-    let lines: Vec<&str> = log.lines().collect();
-    let Some(at) = lines.iter().rposition(|s| s.contains("unhandled exception 0x")) else {
-        return Vec::new();
-    };
-    lines[at + 1..]
-        .iter()
-        .map(|s| s.trim())
-        .take_while(|s| !s.starts_with('#'))
-        .filter_map(|s| s.strip_prefix("while making the host pipeline of "))
-        .flat_map(|s| s.split(|c: char| !c.is_ascii_alphanumeric()))
-        .filter(|w| w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
-        .collect()
 }
 
 /// A text in the user's language.
@@ -104,7 +82,7 @@ fn known_place(place: &str, pt: bool) -> Option<(String, String)> {
     }
     // The image's name carries the build; the offset is what counts.
     let offset = place.rsplit_once('+').map(|(_, o)| o.to_ascii_lowercase())?;
-    if !place.contains("victory-image-b99f876b74d4a77f") {
+    if !place.contains("larp-image-") {
         return None;
     }
     match offset.as_str() {
@@ -114,11 +92,11 @@ fn known_place(place: &str, pt: bool) -> Option<(String, String)> {
             l(pt, "o jogo não conseguiu reservar memória para uma imagem da cena", "the game could not reserve memory for a scene image"),
             l(
                 pt,
-                "Use a Resolução Qualidade (ou menor), desmarque Series X, feche programas pesados e deixe um arquivo de paginação grande (32 GB de RAM recomendado).",
-                "Use the Quality resolution (or lower), untick Series X, close heavy programs and keep a large paging file (32 GB of RAM recommended).",
+                "Use um Modo do upscaler menor, a Versão do console Series S, feche programas pesados e deixe um arquivo de paginação grande (32 GB de RAM recomendado).",
+                "Use a lower Upscaler mode, the Series S console version, close heavy programs and keep a large paging file (32 GB of RAM recommended).",
             ),
         )),
-        // VIctory's README: a missing appdata0.rpf, before the first window.
+        // A missing appdata0.rpf, before the first window.
         "0x2237178" => Some((
             l(pt, "falta um arquivo do jogo (appdata0.rpf)", "a game file is missing (appdata0.rpf)"),
             l(
@@ -131,7 +109,8 @@ fn known_place(place: &str, pt: bool) -> Option<(String, String)> {
     }
 }
 
-/// Explains a run that ended with exit `code`, from its log.
+/// Explains a run that ended with exit `code`, from its log (the tests; the launcher knows the heap).
+#[cfg(test)]
 pub fn explain(log: &str, code: Option<i32>, pt: bool) -> Report {
     explain_with_heap(log, code, pt, None)
 }
@@ -149,7 +128,7 @@ pub fn explain_with_heap(log: &str, code: Option<i32>, pt: bool, heap_mb: Option
     // The fatal exception: the last "unhandled exception" and its stack.
     if let Some(at) = lines.iter().rposition(|s| s.contains("unhandled exception 0x")) {
         let line = lines[at].trim();
-        technical.push(line.trim_start_matches("VIctory: ").to_owned());
+        technical.push(line.trim_start_matches("larp: ").to_owned());
         if let Some(doing) =
             lines[at + 1..].iter().map(|s| s.trim()).take_while(|s| !s.starts_with('#')).find(|s| s.starts_with("while "))
         {
@@ -268,59 +247,22 @@ pub fn explain_with_heap(log: &str, code: Option<i32>, pt: bool, heap_mb: Option
         cause = Some(l(pt, "a memória acabou (da placa de vídeo ou do PC) e o jogo não conseguiu mais reservar memória", "memory ran out (the graphics card's or the PC's) and the game could no longer reserve any"));
         advice = Some(l(
             pt,
-            "Escolha Memória da placa \"8 GB (texturas menores)\", use uma Resolução menor, desmarque Series X, feche programas pesados (navegador, Discord) e deixe um arquivo de paginação grande.",
-            "Pick card memory \"8 GB (smaller textures)\", use a lower Resolution, untick Series X, close heavy programs (browser, Discord) and keep a large paging file.",
+            "Escolha Memória da placa de vídeo \"8 GB\", um Modo do upscaler menor e a Versão do console Series S, feche programas pesados (navegador, Discord) e deixe um arquivo de paginação grande.",
+            "Pick graphics card memory \"8 GB\", a lower Upscaler mode and the Series S console version, close heavy programs (browser, Discord) and keep a large paging file.",
         ));
         if let Some(first) = lines.iter().find(|s| s.contains("0x8007000E") || s.contains("0x8007000e")) {
             technical.push(format!("{refused}x {}", first.trim()));
         }
     }
-    // The PC's memory was close to its limit during the run (under 4 GB of
-    // free virtual memory; above that the warning is routine).
-    let pressure = lines
-        .iter()
-        .rev()
-        .find(|s| s.contains("host memory pressure"))
-        .and_then(|s| {
-            s.split_whitespace()
-                .find_map(|w| w.strip_prefix("available_commit_mib="))
-                .and_then(|v| v.parse::<u64>().ok())
-        })
-        .filter(|mib| *mib < 4096);
-
     let cause = cause.unwrap_or_else(|| match code {
         Some(c) => format!("{} {:#x}", exception_name(c as u32, pt), c as u32),
         None => l(pt, "o processo foi encerrado", "the process was ended"),
     });
     let mut detail = format!("{}: {cause}.", l(pt, "Causa", "Cause"));
-    if let Some(mib) = pressure {
-        detail.push_str(&format!(
-            "\n\n{} {:.1} GB.",
-            l(pt, "A memória do PC estava quase no limite durante o jogo: memória virtual livre", "The PC's memory was close to its limit during the run: free virtual memory"),
-            mib as f64 / 1024.0
-        ));
-    }
-    let leave_out = left_out_programs(&log);
-    if !leave_out.is_empty() {
-        advice = Some(format!(
-            "{} ({}). {}",
-            l(
-                pt,
-                "Abra o jogo de novo: o opti-vicity vai deixar de fora o programa que travou o driver",
-                "Start the game again: opti-vicity will leave out the program that stopped the driver",
-            ),
-            leave_out.join(", "),
-            l(
-                pt,
-                "Pode faltar algum efeito na tela. Para trazê-lo de volta, apague leave-out.txt na pasta do cache. Atualizar o driver também ajuda.",
-                "Some effect may be missing on screen. To bring it back, delete leave-out.txt in the cache folder. Updating the driver helps too.",
-            )
-        ));
-    }
     let advice = advice.unwrap_or_else(|| {
         l(
             pt,
-            "Tente com Upscaler \"Do jogo\" e Ger. quadros \"Desligada\". Se continuar, peça ajuda mandando o game.log (botão Logs).",
+            "Tente com Upscaler \"Automático\" e Geração de quadros \"Desligada\". Se continuar, peça ajuda mandando o game.log (botão Logs).",
             "Try the game's own upscaler with frame generation off. If it goes on, ask for help with game.log (the Logs button).",
         )
     });
@@ -339,7 +281,7 @@ pub fn explain_with_heap(log: &str, code: Option<i32>, pt: bool, heap_mb: Option
             "Ctrl+C copies this notice. To ask for help, also send game.log (the Logs button).",
         )
     ));
-    Report { short: cause, detail, leave_out }
+    Report { short: cause, detail }
 }
 
 #[cfg(test)]
@@ -347,21 +289,21 @@ mod tests {
     use super::*;
 
     const RADEON: &str = "frame rate: our clock 16.667 ms\n\
-        \x1b[2m2026\x1b[0m \x1b[33m WARN\x1b[0m victory_gpu::device: a pipeline creation method that is not implemented\n\
-        VIctory: first-chance exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x1dac734\n\
+        \x1b[2m2026\x1b[0m \x1b[33m WARN\x1b[0m larp_gpu::device: a pipeline creation method that is not implemented\n\
+        larp: first-chance exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734\n\
         \x20 rax 0x0 rbx 0x908a70860\n\
-        \x20 #0  victory-image-b99f876b74d4a77f.dll+0x1dac734\n\
-        VIctory: unhandled exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x1dac734\n\
+        \x20 #0  larp-image-b99f876b74d4a77f.dll+0x1dac734\n\
+        larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734\n\
         \x20 rax 0x0 rbx 0x908a70860\n\
-        \x20 #0  victory-image-b99f876b74d4a77f.dll+0x1dac734\n\
-        \x20 #1  victory-image-b99f876b74d4a77f.dll+0x5b97b29\n";
+        \x20 #0  larp-image-b99f876b74d4a77f.dll+0x1dac734\n\
+        \x20 #1  larp-image-b99f876b74d4a77f.dll+0x5b97b29\n";
 
     #[test]
     fn an_unknown_stop_is_named_with_its_place() {
         let r = explain(RADEON, Some(-2147483645), true);
         assert!(r.short.starts_with("parada interna do jogo"), "{}", r.short);
-        assert!(r.detail.contains("unhandled exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x1dac734"));
-        assert!(r.detail.contains("#1  victory-image-b99f876b74d4a77f.dll+0x5b97b29"));
+        assert!(r.detail.contains("unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734"));
+        assert!(r.detail.contains("#1  larp-image-b99f876b74d4a77f.dll+0x5b97b29"));
         assert!(r.detail.contains("-2147483645 (0x80000003)"));
         assert!(!r.detail.contains('\x1b'));
         // Pipeline warnings are not the cause.
@@ -370,13 +312,13 @@ mod tests {
 
     #[test]
     fn known_stops_say_what_to_do() {
-        let log = "VIctory: unhandled exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x2219650\n  #0  x\n";
+        let log = "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2219650\n  #0  x\n";
         let r = explain(log, Some(-2147483645), true);
         assert!(r.short.contains("reservar memória"), "{}", r.short);
-        assert!(r.detail.contains("Qualidade"));
+        assert!(r.detail.contains("Modo do upscaler"));
         let r = explain(&log.replace("2219650", "2237178"), Some(-2147483645), false);
         assert!(r.short.contains("appdata0.rpf"), "{}", r.short);
-        let amd = "VIctory: unhandled exception 0xc0000005 at amdxc64.dll+0x861b9f (read 0x8: nothing mapped there)\n  #0  amdxc64.dll+0x861b9f\n";
+        let amd = "larp: unhandled exception 0xc0000005 at amdxc64.dll+0x861b9f (read 0x8: nothing mapped there)\n  #0  amdxc64.dll+0x861b9f\n";
         let r = explain(amd, Some(-1073741819), true);
         assert!(r.short.contains("driver AMD"), "{}", r.short);
         assert!(r.detail.contains("amdxc64.dll+0x861b9f"));
@@ -393,11 +335,6 @@ mod tests {
         let r = explain(log, Some(101), false);
         assert!(r.short.contains("index out of bounds"), "{}", r.short);
 
-        let log = "WARN victory_gpu::residency: host memory pressure: limiting texture prefetch pid=1 available_commit_mib=2047 x=1\n\
-                   Error: MapViewOfFile failed (os error 1455)\n";
-        let r = explain(log, Some(1), true);
-        assert!(r.detail.contains("2.0 GB"), "{}", r.detail);
-        assert!(r.detail.contains("arquivo de paginação"));
     }
 
     #[test]
@@ -409,33 +346,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pipeline_that_stops_the_driver_is_left_out() {
-        let log = "VIctory: first-chance exception 0xc0000005 at amdxc64.dll+0x861b9f (read 0x8: nothing mapped there)\n\
-                   \x20 while making the host pipeline of [compute 1111111111111111]\n\
-                   VIctory: unhandled exception 0xc0000005 at amdxc64.dll+0x861b9f (read 0x8: nothing mapped there)\n\
-                   \x20 while making the host pipeline of [vertex 240CB516C1AF0BC3, pixel 0123456789abcdef]\n\
-                   \x20 rax 0x0\n\
-                   \x20 #0  amdxc64.dll+0x861b9f\n";
-        assert_eq!(left_out_programs(log), ["240cb516c1af0bc3", "0123456789abcdef"]);
-        let r = explain(log, Some(-1073741819), true);
-        assert_eq!(r.leave_out, ["240cb516c1af0bc3", "0123456789abcdef"]);
-        assert!(r.short.contains("compilador de shaders"), "{}", r.short);
-        assert!(r.detail.contains("deixar de fora") && r.detail.contains("leave-out.txt"), "{}", r.detail);
-        assert!(left_out_programs("VIctory: unhandled exception 0xc0000005 at x.dll+0x1\n  #0 x\n").is_empty());
-    }
-
-    #[test]
     fn memory_running_out_is_named_over_the_driver_crash() {
-        let log = "WARN victory_gpu::residency: host memory pressure: limiting pid=1 available_commit_mib=17240 x=1\n\
-                   WARN victory_gpu::host: no upload buffer error=Out of memory. (0x8007000E) size=262144\n\
-                   WARN victory_gpu::host: no upload buffer error=Out of memory. (0x8007000E) size=4194304\n\
-                   VIctory: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x34a44a (read 0xc: nothing mapped there)\n\
+        let log = "WARN larp_gpu::host: no upload buffer error=Out of memory. (0x8007000E) size=262144\n\
+                   WARN larp_gpu::host: no upload buffer error=Out of memory. (0x8007000E) size=4194304\n\
+                   larp: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x34a44a (read 0xc: nothing mapped there)\n\
                    \x20 #0  nvwgf2umx.dll+0x34a44a\n";
         let r = explain(log, Some(-1073741819), false);
         assert!(r.short.contains("memory ran out"), "{}", r.short);
         assert!(r.detail.contains("8 GB") && r.detail.contains("2x"), "{}", r.detail);
-        // 17 GB of free virtual memory is no note.
-        assert!(!r.detail.contains("close to its limit"), "{}", r.detail);
         let r = explain(&log.replace("0x8007000E", "0x0"), None, false);
         assert!(r.short.contains("NVIDIA"), "{}", r.short);
     }
@@ -456,15 +374,15 @@ mod tests {
 
 #[cfg(test)]
 mod log_file_tests {
-    /// With `VICTORY_CRASH_LOG=<game.log>` (and `VICTORY_CRASH_CODE`): the
+    /// With `OPTI_CRASH_LOG=<game.log>` (and `OPTI_CRASH_CODE`): the
     /// notice for a real log, printed (`--ignored --nocapture`).
     #[test]
     #[ignore]
     fn explains_a_log_file() {
-        let path = std::env::var("VICTORY_CRASH_LOG").expect("VICTORY_CRASH_LOG");
+        let path = std::env::var("OPTI_CRASH_LOG").expect("OPTI_CRASH_LOG");
         let log = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
-        let code = std::env::var("VICTORY_CRASH_CODE").ok().and_then(|c| c.parse().ok());
-        let heap = std::env::var("VICTORY_CRASH_HEAP").ok().and_then(|h| h.parse().ok());
+        let code = std::env::var("OPTI_CRASH_CODE").ok().and_then(|c| c.parse().ok());
+        let heap = std::env::var("OPTI_CRASH_HEAP").ok().and_then(|h| h.parse().ok());
         let report = super::explain_with_heap(&log, code, true, heap);
         println!("STATUS: {}\n---\n{}", report.short, report.detail);
     }

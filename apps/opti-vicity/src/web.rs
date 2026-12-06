@@ -49,6 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::saves::Saves;
 use crate::settings::{self, Config, t};
+use crate::update;
 use crate::work::{self, Event, Plan};
 
 const PAGE: &str = include_str!("../ui/index.html");
@@ -81,7 +82,7 @@ fn icon_png(ico: &[u8]) -> Option<&[u8]> {
 
 /// A work event (boxed `Event`).
 const WM_EVENT: u32 = WM_APP;
-/// What the background count found (boxed `Counted`).
+/// The driver's shader cache measured (boxed `Counted`).
 const WM_COUNTED: u32 = WM_APP + 1;
 /// A message from the page (boxed `String`), handled outside WebView2's callback.
 const WM_PAGE: u32 = WM_APP + 2;
@@ -112,22 +113,23 @@ struct State {
     busy: Busy,
     phase: String,
     run_after: bool,
-    /// (left, known) from `warm --count`.
-    shaders: Option<(u64, u64)>,
+    /// The driver's cache being measured.
     counting: bool,
     /// The NVIDIA driver's shader cache folder, and its size once measured.
     nvidia: bool,
     dxcache: Option<u64>,
     pc: Pc,
-    /// A save being imported (play and prepare wait).
+    /// A save being imported (Play waits).
     importing: bool,
-    /// The cache being deleted (play and prepare wait).
+    /// The cache being deleted (Play waits).
     clearing: bool,
     /// NVIDIA's shader heap for this exe, MiB (512: the driver's own); None without an NVIDIA
     /// driver or before it is read ([`nv_heap_info`]).
     nvheap: Option<u32>,
     /// A change of it waiting on the elevated `nv-profile` ([`set_nv_heap`]).
     nvheap_busy: bool,
+    /// A newer launcher on this repository's releases ([`check_update`]).
+    update: Option<update::Release>,
 }
 
 #[derive(Default, Clone)]
@@ -140,7 +142,6 @@ struct Pc {
 }
 
 struct Counted {
-    shaders: Option<(u64, u64)>,
     dxcache: Option<u64>,
 }
 
@@ -209,7 +210,6 @@ pub fn main() -> bool {
         busy: Busy::Idle,
         phase: String::new(),
         run_after: false,
-        shaders: None,
         counting: false,
         nvidia: dxcache.is_some(),
         dxcache: None,
@@ -218,6 +218,7 @@ pub fn main() -> bool {
         clearing: false,
         nvheap: None,
         nvheap_busy: false,
+        update: None,
     });
 
     // SAFETY: plain Win32 set-up and our window procedure.
@@ -597,7 +598,6 @@ fn send_alert(title: &str, text: &str) {
 
 fn send_state() {
     let json = state(|st| {
-        let cache = settings::cache_dir();
         let game = st.cfg.game.as_ref().map(|g| g.display().to_string()).unwrap_or_default();
         let game_ok = st.cfg.game.as_deref().and_then(settings::game_folder).is_some();
         let busy = match st.busy {
@@ -607,33 +607,20 @@ fn send_state() {
             Busy::Preparing => "preparing",
             Busy::Running => "running",
         };
-        let first = !cache.join(r"pipelines\known-pipelines.bin").is_file();
-        // The full first preparation still to do (`crate::preload`), and the
-        // files the next start reads ahead.
-        let first_run = st.engine.as_deref().is_some_and(|e| !crate::preload::first_run_done(e, &cache));
-        let preload = st
-            .cfg
-            .game
-            .as_deref()
-            .and_then(settings::game_folder)
-            .and_then(|g| crate::preload::plan_info(&g))
-            .map_or("null".into(), |(bytes, own)| format!(r#"{{"bytes":{bytes},"own":{own}}}"#));
-        let shaders = match st.shaders {
-            Some((left, known)) => format!(r#"{{"left":{left},"known":{known}}}"#),
-            None => "null".into(),
-        };
         let c = &st.cfg;
         // What will run: a choice whose files are not there is shown as what runs instead.
         let (upscaler, framegen) = settings::resolved(c);
         format!(
             concat!(
-                r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
-                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{},"world_detail":{},"picture":{},"ray_tracing":{},"reflex":{},"motion_blur":{},"windowed":{},"prepare_cpu":{}}},"dlssBuilt":{},"#,
-                r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"nvheap":{},"nvheapBusy":{},"#,
+                r#"{{"t":"state","lang":"{}","version":{},"build":{},"update":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
+                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"ray_tracing":{},"reflex":{},"windowed":{},"frame_rate":{},"prompts":{}}},"#,
+                r#""dlss":{},"fsr":{},"engineFiles":{},"counting":{},"nvidia":{},"dxcache":{},"nvheap":{},"nvheapBusy":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
             if settings::portuguese() { "pt" } else { "en" },
+            esc(update::VERSION),
             esc(option_env!("OPTI_BUILD").unwrap_or("dev")),
+            st.update.as_ref().map_or("null".into(), |r| esc(&r.version)),
             busy,
             st.run_after,
             st.engine.is_some(),
@@ -647,23 +634,15 @@ fn send_state() {
             esc(upscaler),
             esc(&c.render_scale),
             esc(&framegen),
-            c.skip_prepare,
-            esc(&c.world_detail),
-            esc(&c.picture),
             esc(&c.ray_tracing),
             c.reflex,
-            c.motion_blur,
             c.windowed,
-            esc(&c.prepare_cpu),
-            settings::DLSS_BUILT,
+            esc(&c.frame_rate),
+            esc(&c.prompts),
             settings::dlss_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
-            shaders,
+            work::engine_files_missing().is_empty(),
             st.counting,
-            first,
-            first_run,
-            preload,
-            no_ask(st),
             st.nvidia,
             st.dxcache.map_or("null".into(), |b| b.to_string()),
             st.nvheap.map_or("null".into(), |mb| mb.to_string()),
@@ -678,36 +657,25 @@ fn send_state() {
     send(&json);
 }
 
-/// "Don't ask again" for this engine build.
-fn no_ask_file() -> PathBuf {
-    settings::cache_dir().join("opti-noask.txt")
-}
-
-fn no_ask(st: &State) -> bool {
-    st.engine.as_deref().is_some_and(|engine| {
-        std::fs::read_to_string(no_ask_file()).is_ok_and(|s| s.trim() == settings::engine_stamp(engine))
-    })
-}
-
-/// Counts the shaders left (and measures the driver's cache) off the
-/// window's thread, when nothing else runs.
+/// Measures the driver's shader cache off the window's thread, when nothing else runs.
 fn count() {
     let job = state(|st| {
         if st.busy != Busy::Idle || st.counting {
             return None;
         }
-        let engine = st.engine.clone()?;
-        let game = st.cfg.game.as_deref().and_then(settings::game_folder)?;
+        st.engine.as_ref()?;
+        st.cfg.game.as_deref().and_then(settings::game_folder)?;
         st.counting = true;
-        Some((engine, game, st.cfg.clone()))
+        Some(())
     });
-    let Some((engine, game, cfg)) = job else { return };
+    if job.is_none() {
+        return;
+    }
     send_state();
     let hwnd = WINDOW.load(Ordering::Relaxed);
     std::thread::spawn(move || {
-        let shaders = work::shaders_left(&engine, &game, &cfg, &settings::cache_dir());
         let dxcache = dxcache_dir().map(|d| folder_size(&d));
-        let boxed = Box::into_raw(Box::new(Counted { shaders, dxcache }));
+        let boxed = Box::into_raw(Box::new(Counted { dxcache }));
         // SAFETY: our window; on failure the result is taken back.
         unsafe {
             if PostMessageW(hwnd as HWND, WM_COUNTED, 0, boxed as isize) == 0 {
@@ -762,16 +730,16 @@ fn cache_info() {
     });
 }
 
-/// What earlier builds of the launcher left in its folder that this one never reads: the previous
-/// engine's cache (`cache`: another translator, so nothing of it is reused; 8.8 GB on the
-/// developer's PC) and the book backups taken when the engine changed (`book-backup-*`). Not the
-/// saves (`data`, `save-backups`), the current cache (`cache-jaxe`) nor the logs.
+/// What earlier builds of the launcher left in its folder that this one never reads: their
+/// caches (`cache`, `cache-jaxe`; GBs) and backups (`book-backup-*`). Not the saves
+/// (`data`, `save-backups`), the current cache (`cache-larp`) nor the logs.
 fn leftovers() -> Vec<PathBuf> {
     let dir = settings::local_dir();
     let mut out = Vec::new();
-    let old = dir.join("cache");
-    if old.is_dir() && old != settings::cache_dir() {
-        out.push(old);
+    for old in ["cache", "cache-jaxe"].map(|n| dir.join(n)) {
+        if old.is_dir() && old != settings::cache_dir() {
+            out.push(old);
+        }
     }
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if entry.path().is_dir() && entry.file_name().to_string_lossy().starts_with("book-backup-") {
@@ -893,8 +861,8 @@ fn clear_leftovers() {
                 freed as f64 / f64::from(1 << 30)
             );
             text += t(
-                "\n\nSeus saves e os shaders preparados desta versão continuam como estavam.",
-                "\n\nYour saves and this version's prepared shaders are as they were.",
+                "\n\nSeus saves e o cache desta versão continuam como estavam.",
+                "\n\nYour saves and this version's cache are as they were.",
             );
             if left > 0 {
                 text += &format!(
@@ -913,8 +881,8 @@ fn clear_leftovers() {
     });
 }
 
-/// A clean test: the launcher's cache (translated shaders, prepared
-/// pipelines, the list of what the game used, the prepared stamp) deleted,
+/// Clearing the shaders: the launcher's cache (the engine's compiled shaders and pipelines; its
+/// list of what the game creates is kept, [`KEPT`]) deleted,
 /// with the driver's own cache for the engine (`crate::drivercache`), and with
 /// `nvidia` what can be deleted of NVIDIA's shared shader cache. The saves are
 /// elsewhere and untouched.
@@ -941,7 +909,6 @@ fn clear_cache(nvidia: bool) {
         on_window(move || {
             state(|st| {
                 st.clearing = false;
-                st.shaders = None;
                 if nvidia {
                     st.dxcache = dxcache_dir().map(|d| folder_size(&d));
                 }
@@ -1126,25 +1093,16 @@ fn on_page(text: &str) {
             fetch_video();
             leftovers_info();
             nv_heap_info();
+            check_update();
         }
         // The licence travels inside the exe (no LICENSE file ships beside it).
         "license" => send(&format!(r#"{{"t":"license","text":{}}}"#, esc(include_str!("../../../LICENSE")))),
         "videoready" => send(&format!(r#"{{"t":"video","src":"https://{ASSET_HOST}/{VIDEO_NAME}"}}"#)),
-        "play" if idle => go(true, false, false, false),
-        // Play without compiling (the setting "skip_prepare"): this start only, the pipelines not made ahead.
-        "playnow" if idle => go(true, false, true, false),
-        // The dialog's "compile everything" (its second page: how much CPU, saved): every pipeline
-        // left made, then the game.
-        "prepplay" if idle => {
-            pick_cpu(parts.next());
-            go(true, true, false, false);
-        }
-        // The dialog's "compile the minimum": what earlier runs drew with, then the game.
-        "playmin" if idle => {
-            pick_cpu(parts.next());
-            go(true, false, false, true);
-        }
-        "prepare" if idle => go(false, true, false, false),
+        // The engine makes its pipelines in the game: every Play is the same start (the old
+        // dialog's commands too).
+        "play" | "playnow" | "prepplay" | "playmin" if idle => go(true),
+        "prepare" if idle => go(false),
+        "update" if idle => take_update(),
         "stop" => {
             if state(|st| st.busy == Busy::Preparing) {
                 send_status(t("Parando…", "Stopping…"), "muted");
@@ -1174,8 +1132,8 @@ fn on_page(text: &str) {
             Some(_) => send_alert(
                 t("Agora não", "Not now"),
                 t(
-                    "O save só pode ser trocado com o jogo fechado e nada sendo preparado.",
-                    "The save can only be replaced while the game is closed and nothing is being prepared.",
+                    "O save só pode ser trocado com o jogo fechado e o launcher parado.",
+                    "The save can only be replaced while the game is closed and the launcher idle.",
                 ),
             ),
             None => {}
@@ -1201,25 +1159,6 @@ fn on_page(text: &str) {
                 }
             }
         }
-        // Settings > Shaders > Make the seed: this PC's book into seed\ beside
-        // the launcher, for a release (`crate::preload::export_seed`).
-        "seed" => match crate::preload::export_seed(&settings::cache_dir()) {
-            Ok(dir) => {
-                send_alert(
-                    t("Semente pronta", "Seed ready"),
-                    &format!(
-                        "{}\n\n{}",
-                        dir.display(),
-                        t(
-                            "Mande esta pasta seed junto com o launcher (ao lado do opti-vicity.exe): quem baixar prepara tudo já na primeira vez, sem jogar uma sessão travando antes. Ela fica fora do repositório (tem shaders do jogo).",
-                            "Ship this seed folder with the launcher (beside opti-vicity.exe): whoever downloads it prepares everything on the first run, without a stuttering session first. It stays out of the repository (it holds the game's shaders).",
-                        )
-                    ),
-                );
-                open("explorer.exe", &format!("\"{}\"", dir.display()));
-            }
-            Err(why) => send_alert(t("Não foi possível gerar a semente", "Could not make the seed"), &why),
-        },
         "logs" => {
             let logs = work::logs_folder();
             let _ = std::fs::create_dir_all(&logs);
@@ -1242,17 +1181,6 @@ fn on_page(text: &str) {
             send_state();
             work::get_amd(poster());
         }
-        "ask" => {
-            let ask = parts.next() == Some("1");
-            let engine = state(|st| st.engine.clone());
-            if ask {
-                let _ = std::fs::remove_file(no_ask_file());
-            } else if let Some(engine) = engine {
-                let _ = std::fs::create_dir_all(settings::cache_dir());
-                let _ = std::fs::write(no_ask_file(), settings::engine_stamp(&engine));
-            }
-            send_state();
-        }
         "set" if idle => {
             let (Some(key), Some(value)) = (parts.next(), parts.next()) else { return };
             // Nothing that needs files not fetched yet (their buttons are off too).
@@ -1272,7 +1200,6 @@ fn on_page(text: &str) {
                     "upscaler" => c.upscaler = value.to_owned(),
                     "render_scale" => c.render_scale = value.to_owned(),
                     "framegen" => c.framegen = value.to_owned(),
-                    "skip_prepare" => c.skip_prepare = on,
                     key if c.choose(key, value) => {}
                     _ => return,
                 }
@@ -1284,29 +1211,67 @@ fn on_page(text: &str) {
     }
 }
 
-/// The CPU use the Play dialog picked for compiling (`Config::prepare_cpu`), kept for the next time.
-fn pick_cpu(cpu: Option<&str>) {
-    let Some(cpu) = cpu else { return };
-    state(|st| {
-        if st.cfg.choose("prepare_cpu", cpu) {
-            st.cfg.save();
+/// Asks this repository's releases for a newer launcher, once a run, off the window's thread
+/// (without the internet, nothing is shown).
+fn check_update() {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(Some(release)) = update::check() {
+            on_window(move || {
+                state(|st| st.update = Some(release));
+                send_state();
+            });
         }
     });
 }
 
-/// Play (`run`) or Prepare (`force` without `run`).
-/// Starts the work: `run` the game after, `force` prepare even if done, `skip` the
-/// pipelines this once (the shaders are still translated).
-fn go(run: bool, force: bool, skip: bool, minimal: bool) {
+/// Fetches the newer launcher, puts it in this one's place and starts it; this one closes.
+fn take_update() {
+    let Some(release) = state(|st| {
+        let r = st.update.clone()?;
+        st.busy = Busy::Preparing;
+        st.run_after = false;
+        st.phase.clear();
+        Some(r)
+    }) else {
+        return;
+    };
+    send_state();
+    send_status("", "muted");
+    let post = poster();
+    std::thread::spawn(move || {
+        let result = update::apply(&release, &post).and_then(|exe| update::restart(&exe));
+        on_window(move || match result {
+            Ok(()) => {
+                send_status(t("Atualizado. Abrindo a nova versão…", "Updated. Opening the new version…"), "ok");
+                // SAFETY: our window; the new launcher waits for this one to close.
+                unsafe { PostMessageW(window(), WM_CLOSE, 0, 0) };
+            }
+            Err(why) => {
+                state(|st| {
+                    st.busy = Busy::Idle;
+                    st.phase.clear();
+                });
+                send_state();
+                send_status(&format!("{}: {why}", t("Não consegui atualizar", "Could not update")), "err");
+            }
+        });
+    });
+}
+
+/// Play (`run`), or only the checks before it.
+fn go(run: bool) {
     let plan = state(|st| {
         let engine = st.engine.clone()?;
         let game = st.cfg.game.as_deref().and_then(settings::game_folder)?;
         st.busy = Busy::Preparing;
         st.phase.clear();
         st.run_after = run;
-        let mut cfg = st.cfg.clone();
-        cfg.skip_prepare |= skip;
-        Some(Plan { engine, game, cfg, cache: settings::cache_dir(), force_prepare: force, run, minimal })
+        let cfg = st.cfg.clone();
+        Some(Plan { engine, game, cfg, cache: settings::cache_dir(), run })
     });
     let Some(plan) = plan else { return };
     send_state();
@@ -1325,7 +1290,7 @@ fn on_event(event: Event) {
             let phase = state(|st| st.phase.clone());
             send(&format!(r#"{{"t":"progress","done":{done},"total":{total},"phase":{}}}"#, esc(&phase)));
         }
-        Event::Prepared { recorded_none } => {
+        Event::Prepared => {
             let run_after = state(|st| {
                 st.phase.clear();
                 if !st.run_after {
@@ -1337,17 +1302,7 @@ fn on_event(event: Event) {
             if run_after {
                 send_status(t("Iniciando o jogo…", "Starting the game…"), "muted");
             } else {
-                send_status(
-                    if recorded_none {
-                        t(
-                            "Shaders traduzidos. A lista de pipelines é gravada na primeira sessão de jogo.",
-                            "Shaders translated. The pipeline list is written down in the first game session.",
-                        )
-                    } else {
-                        t("Shaders preparados", "Shaders prepared")
-                    },
-                    "ok",
-                );
+                send_status(t("Pronto", "Ready"), "ok");
                 count();
             }
         }
@@ -1369,7 +1324,7 @@ fn on_event(event: Event) {
                 }
             });
             send_status(t("Reiniciando com as novas opções…", "Restarting with the new options…"), "muted");
-            go(true, false, false, false);
+            go(true);
         }
         Event::Exited(code, session) => {
             state(|st| st.busy = Busy::Idle);
@@ -1769,7 +1724,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             let counted = unsafe { Box::from_raw(lparam as *mut Counted) };
             state(|st| {
                 st.counting = false;
-                st.shaders = counted.shaders;
                 if counted.dxcache.is_some() {
                     st.dxcache = counted.dxcache;
                 }

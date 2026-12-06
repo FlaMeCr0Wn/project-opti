@@ -2,7 +2,7 @@
 //! cache (`%LOCALAPPDATA%\D3DSCache`), where the NVIDIA driver (and some AMD
 //! ones) keep what they compiled for DirectX 12, not `NVIDIA\DXCache`. It
 //! holds one folder per program, named by a hash of the program's path that
-//! cannot be worked out here; the engine's grew to 16 GB after a full Prepare.
+//! cannot be worked out here; the engine's grows to several GB.
 //!
 //! So the folders that change while the engine runs are written down
 //! (`driver-caches.txt` beside the cache folder), and a clean test deletes
@@ -78,8 +78,8 @@ fn write_noted(names: &[String]) {
     let _ = std::fs::write(list_file(), names.iter().map(|n| format!("{n}\n")).collect::<String>());
 }
 
-/// Watches the driver's cache while the engine runs: made before the first
-/// engine process of a Play or Prepare, it writes down on drop the folders
+/// Watches the driver's cache while the engine runs: made before the engine
+/// starts, it writes down on drop the folders
 /// that changed meanwhile.
 pub struct Watch(Folders);
 

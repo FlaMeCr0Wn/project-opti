@@ -25,10 +25,10 @@ In any form (files, string literals, fixtures, snapshots, docs):
 
 ## The one exception
 
-`crates/victory-formats/src/bcpack-tables.bin` (about 78 KB): the constant
+`crates/larp-formats/src/bcpack-tables.bin` (about 78 KB): the constant
 tables of the BCPack format (entropy models, index rank tables, control
 codes, per-format dictionaries). A BCPack stream cannot be decoded without
-exactly these tables and they cannot be derived, so they ship with VIctory
+exactly these tables and they cannot be derived, so they ship with the engine
 by the project owner's decision (2026-11-23), entered as an exception in
 `xtask/src/policy.rs`. They are part of the format, not our work, and the
 repository's licence does not cover them. Nothing else of this kind is
@@ -36,9 +36,8 @@ accepted.
 
 ## Where data lives
 
-Outside the repository, configured in `victory.toml`: `game_dir` (the
-user's dump), `test_titles`, and `cache_dir` for everything derived
-(default `%LOCALAPPDATA%\victory\cache`).
+Outside the repository: the game folder (the user's dump) and the cache for everything derived
+(`LARP_GAME_DIR`, `LARP_CACHE_DIR`; the launcher keeps them in `%LOCALAPPDATA%\opti-vicity`).
 
 ## Enforcement
 
@@ -49,7 +48,7 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
    signatures, and hold no long hex/base64 runs. Exceptions need an entry
    with a reason in `xtask/src/policy.rs`.
 3. At runtime, everything that writes derived data calls
-   `victory_core::ensure_outside_repo`.
+   `larp_core::policy::ensure_outside_repo`.
 4. Tests that need real files take their paths from environment variables
    and skip when unset. They assert on properties, never on snapshots.
 
@@ -66,5 +65,5 @@ own programs, with larp's changes, and their `.views` / `.interface` files. The
 engine's ray tracing runs on them. They are derived from the game, so rule #1
 would keep them out; the project owner decided to take them in with larp's
 engine (larp's authors gave them for this port), as an exception in
-`xtask/src/policy.rs` (`EXCEPTION_DIRS`). They stay in the local repository:
-pushing or releasing them is decided apart, before any push.
+`xtask/src/policy.rs` (`EXCEPTION_DIRS`). larp's public repository carries the same files; the launcher downloads them compiled
+(`shader-replace.zip`, a release of this repository). Pushing or releasing is the owner's decision.

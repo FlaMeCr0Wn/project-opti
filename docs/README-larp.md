@@ -1,20 +1,16 @@
-# larp (the engine since 2026-12-05)
+# O motor (larp)
 
-opti-vicity's engine is larp's (`crates/larp-*`, `apps/larp`, `shaders/`, `locales/`), taken whole
-from its Community Enhanced Fork, v1.1.2 (main 6ec5cf2), updated to main 0890fd3 (after v1.1.11) on 2026-12-06, GPL-3.0-or-later. The launcher
-(`apps/opti-vicity`) runs it from its own exe.
+O motor do opti-vicity é o do larp (`crates/larp-*`, `apps/larp`, `shaders/`, `locales/`), do Community
+Enhanced Fork, atualizado até o `main` indicado no `CLAUDE.md`. GPL-3.0-or-later.
 
-## Credits
+## Créditos
 
-- larp: its original authors, and the Community Enhanced Fork by gamingwithhomie and its contributors.
-- Ports into larp from Darner (GPL-3.0-or-later) and community patches, as larp's README lists them.
-- larp is a modified version of VIctory, by Marvisak.
+- larp: seus autores originais e o Community Enhanced Fork (gamingwithhomie e colaboradores), com as
+  portas e correções da comunidade que o README do larp lista.
+- O larp é uma versão modificada do VIctory, de Marvisak.
 
-The source files were given to the opti-vicity owner for this port. Licensed under GPL-3.0-or-later,
-see [LICENSE](../LICENSE).
+## O que muda em relação ao larp
 
-## What changed from larp's own tree
-
-- `apps/larp` is a library too (`src/lib.rs`), so `opti-vicity.exe` carries the engine; `larp.exe`
-  still builds from `src/main.rs`.
-- Nothing else of the engine yet: our changes from jaxe's base go in one by one, measured.
+- `apps/larp` também é biblioteca (`src/lib.rs`), para o `opti-vicity.exe` levar o motor dentro;
+  `larp.exe` continua compilando de `src/main.rs`.
+- `LARP_RT=off` em `crates/larp-gpu/src/rt.rs`: desliga o ray tracing (a opção do launcher).

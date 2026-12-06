@@ -4,22 +4,25 @@ Roda o seu próprio dump de Xbox Series do jogo no PC com Windows, num exe só.
 *Runs your own Xbox Series dump of the game on a Windows PC, from a single exe.*
 
 **[Baixe o `opti-vicity.exe` na release mais recente](https://github.com/FlaMeCr0Wn/project-opti/releases/latest)**,
-coloque numa pasta própria e abra. O launcher cuida do resto e explica cada passo; o botão **Leia-me** dentro dele
-tem o resumo.
+coloque numa pasta própria e abra. O botão **Leia-me** dentro dele tem o resumo.
 
 > Este repositório não tem nada do jogo. Você precisa do seu próprio dump.
 > Sem vínculo com a desenvolvedora ou a distribuidora do jogo.
 
-## O que tem
+## Como funciona
 
-- Launcher de uma janela que traduz e prepara os shaders uma vez e abre o jogo.
-- AMD FSR 3.1 e FSR 3 (geração de quadros, qualquer placa) e NVIDIA DLSS (RTX); os arquivos são baixados pelo launcher
-  dos sites da AMD e da NVIDIA.
-- Opções no jogo (F1), painel de desempenho (F10), mouse e teclado.
+- A release é só o `opti-vicity.exe`: launcher e motor no mesmo arquivo.
+- No primeiro Jogar, o launcher baixa ao lado dele, conferindo tamanho e SHA-256:
+  - `D3D12\`: o Direct3D 12 (Agility SDK 1.620.2) do NuGet da Microsoft;
+  - `shader-replace\`: os shaders compilados do motor, de uma release própria deste repositório.
+- DLSS (NVIDIA) e FSR (AMD) vêm dos GitHub da NVIDIA e da AMD, pelos botões do launcher.
+- O motor compila os pipelines no menu e na tela de loading do jogo: demora na primeira vez, depois é rápido.
+- Ao abrir, o launcher procura nas releases daqui uma versão mais nova; "Atualizar agora" baixa, confere e troca
+  o exe (configurações e save ficam).
 
 ## Requisitos
 
-Windows 11, placa com DirectX 12, 32 GB de RAM recomendado.
+Windows 11, placa com DirectX 12 e ray tracing, 32 GB de RAM recomendado.
 
 ## Compilar
 
@@ -29,8 +32,9 @@ Rust e as ferramentas de C++ do Visual Studio 2022 com o Windows SDK:
 cargo build --release --locked -p opti-vicity
 ```
 
-O resultado é `target\release\opti-vicity.exe`: launcher e motor no mesmo arquivo.
+O resultado é `target\release\opti-vicity.exe`. Para uma release: `scripts\build-launcher.ps1 -Package`
+(o exe e o `shader-replace.zip` em `target\package`; antes, suba a `version` de `apps/opti-vicity/Cargo.toml`).
 
-## Licença
+## Créditos e licença
 
-GPL-3.0-or-later ([LICENSE](LICENSE)); o texto e os créditos também estão no botão Leia-me do launcher.
+Motor baseado no larp e no VIctory (Marvisak). GPL-3.0-or-later ([LICENSE](LICENSE)).

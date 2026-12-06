@@ -10,7 +10,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (opti-vicity: jaxe's translator lowering and GPU host are 750 KiB of source each; 1 MiB leaves room.)
+// (opti-vicity: the engine's shader lowering and GPU host are about 700 KB of source each; 1 MiB leaves room.)
 const MAX_FILE_SIZE: usize = 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 

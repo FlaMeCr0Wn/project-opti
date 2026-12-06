@@ -1,7 +1,9 @@
 [package]
 name = "opti-vicity"
-description = "The opti-vicity launcher: pick the game folder, prepare shaders and pipelines, play."
-version.workspace = true
+description = "The opti-vicity launcher: pick the game folder and the options, play (larp's engine inside)."
+# Its own (the engine crates keep the workspace one): the update check compares it with the tags
+# of this repository's releases (`v2.0.0-<commit>`), so a release raises it first.
+version = "2.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,9 +14,6 @@ name = "opti-vicity"
 path = "src/main.rs"
 
 [features]
-# Kept so scripts\build-launcher.ps1 -DlssSdk still builds: larp's engine loads DLSS at run time from
-# the driver's NGX core and NVIDIA's model files (fetched by the launcher, never shipped): nothing is linked.
-dlss = []
 # The engine's debugging build (debug logs, frame capture, the host debug layer): not for playing.
 diagnostics = ["larp/diagnostics"]
 
