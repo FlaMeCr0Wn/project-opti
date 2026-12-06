@@ -1,7 +1,7 @@
 # opti-vicity: builds the launcher (one exe with larp's engine in it), release profile.
 #   scripts\build-launcher.ps1            target\release\opti-vicity.exe
 #   scripts\build-launcher.ps1 -Share     target\share\release: no path of this PC in the exe
-#   scripts\build-launcher.ps1 -Package -AmdTree <checkout of branch base-larp-amd>
+#   scripts\build-launcher.ps1 -Package -AmdTree <checkout of branch engine-amd>
 #                                         -Share, plus what a release carries, in target\package:
 #     opti-vicity.exe     the launcher's release, tagged v<version>-<commit> (raise
 #                         apps/opti-vicity/Cargo.toml's version first: installed launchers update to it)
@@ -92,7 +92,7 @@ if ($AmdTree) {
     Write-Host "  (no -AmdTree: no engine-amd.zip; AMD cards run this exe's engine)"
     $lines = @(
         "# larp's engine for AMD cards the launcher downloads on an AMD card (engine-amd.zip on this repo's release).",
-        "# Written by scripts\build-launcher.ps1 -Package -AmdTree <base-larp-amd checkout>; empty: none published.",
+        "# Written by scripts\build-launcher.ps1 -Package -AmdTree <engine-amd checkout>; empty: none published.",
         "tag=", "size=", "sha256="
     )
     [IO.File]::WriteAllText($amdTxt, ($lines -join "`n") + "`n")

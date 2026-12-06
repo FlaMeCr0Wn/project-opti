@@ -34,12 +34,13 @@ PC de medida: Ryzen 7 5800X3D, RTX 3080 Ti 12 GB, 32 GB de RAM, saída 4K.
 
 ## 4. Release
 
-- Publicar a release `engine-<data>` com o `engine-nvidia.zip` e o `engine-amd.zip`
-  (`scripts\build-launcher.ps1 -Package -AmdTree ...`), depois a do `opti-vicity.exe`.
+- Publicadas em 2026-12-06: `engine-2026-12-06` (`engine-nvidia.zip`, `engine-amd.zip`) e `v2.0.0-7a11311`.
+  A cada versão: subir a `version`, `scripts\build-launcher.ps1 -Package -AmdTree ...`, a release `engine-<data>`
+  sem "Latest" e depois a do `opti-vicity.exe`.
 
 ## 5. AMD
 
-- Feito: o ramo `base-larp-amd` (o `amd-test` do larp) e o launcher baixando o `engine-amd.zip` numa placa AMD.
+- Feito: o ramo `engine-amd` (o `amd-test` do larp) e o launcher baixando o `engine-amd.zip` numa placa AMD.
 - Testar numa placa AMD de verdade: o download do `amd\`, o jogo abrindo e o fps.
 - A cada atualização do larp: mesclar o `main` e o `amd-test` de novo no clone e reaplicar nos dois ramos.
 

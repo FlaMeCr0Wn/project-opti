@@ -33,7 +33,7 @@ Rust e as ferramentas de C++ do Visual Studio 2022 com o Windows SDK:
 cargo build --release --locked -p opti-vicity
 ```
 
-O resultado é `target\release\opti-vicity.exe`. Para uma release: `scripts\build-launcher.ps1 -Package -AmdTree <checkout do base-larp-amd>`
+O resultado é `target\release\opti-vicity.exe`. Para uma release: `scripts\build-launcher.ps1 -Package -AmdTree <checkout do engine-amd>`
 (o exe, o `engine-nvidia.zip` e o `engine-amd.zip` em `target\package`; antes, suba a `version` de `apps/opti-vicity/Cargo.toml`).
 
 ## Créditos e licença
