@@ -16,7 +16,7 @@
 
 mod font;
 pub mod perf;
-mod painted;
+pub(crate) mod painted;
 pub mod panels;
 
 use std::sync::Mutex;
@@ -224,6 +224,8 @@ pub(crate) fn show_painted_in_corner(painter: Painter) {
 
 /// Shows `panel` in the top left corner from the next present on, in place
 /// of the one shown there.
+// (opti-vicity: every corner panel is painted now, `painted::card`; kept as larp's.)
+#[allow(dead_code)]
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
 }
@@ -237,6 +239,12 @@ pub(crate) fn hide_corner() {
 /// place of the one shown there.
 pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
+}
+
+/// Shows at the top's place, from the next present on, the picture `painter` paints: a painted
+/// picture is blended in the middle of the output (opti-vicity's pipelines' notice).
+pub(crate) fn show_painted_at_top(painter: Painter) {
+    put_content(Place::Top, Content::Painted(painter));
 }
 
 /// Shows no panel at the top from the next present on.
@@ -971,9 +979,12 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        // (The top's notice waits while the menu shows: both are in the middle.)
+        let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
+            .filter(|&&place| !(menu && place == Place::Top))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
             .collect();
         (!buffers.is_empty()).then_some(buffers)

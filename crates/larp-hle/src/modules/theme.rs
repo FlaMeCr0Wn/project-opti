@@ -58,6 +58,7 @@ mod imp {
     }
 
     pub(crate) fn apply(hwnd: HWND) {
+        icons(hwnd);
         let setting = std::env::var("LARP_DARK_TITLE")
             .or_else(|_| std::env::var("DARNER_DARK_TITLE"))
             .ok();
@@ -90,6 +91,28 @@ mod imp {
             );
         }
         tracing::debug!(dark, "title bar theme applied");
+    }
+
+    /// opti-vicity: the exe's own icons on a title's top-level window (opti vicity's mark, resource 1
+    /// of `opti-vicity.exe`; an exe without one, as `larp.exe`, leaves the window's).
+    fn icons(hwnd: HWND) {
+        // SAFETY: plain queries; the icons are shared (freed with the module), so the window may
+        // keep them however long it lives; posted, as the window's thread is the caller's.
+        unsafe {
+            if !wm::GetParent(hwnd).is_null() {
+                return;
+            }
+            let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+            for (which, metric) in [(wm::ICON_SMALL, wm::SM_CXSMICON), (wm::ICON_BIG, wm::SM_CXICON)] {
+                let size = wm::GetSystemMetrics(metric);
+                // (Resource 1, as MAKEINTRESOURCE: the id in the pointer.)
+                let icon = wm::LoadImageW(module, 1 as *const u16, wm::IMAGE_ICON, size, size, wm::LR_DEFAULTCOLOR | wm::LR_SHARED);
+                if icon.is_null() {
+                    return;
+                }
+                wm::PostMessageW(hwnd, wm::WM_SETICON, which as usize, icon as isize);
+            }
+        }
     }
 
     pub(crate) fn apply_for_setting(hwnd: HWND, lparam: LPARAM) {

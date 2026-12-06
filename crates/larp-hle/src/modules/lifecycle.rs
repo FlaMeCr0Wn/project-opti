@@ -158,6 +158,7 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let name = if ours_named(parent) { w!("opti vicity") } else { name };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -166,6 +167,13 @@ pub extern "system" fn CreateWindowExW(
     };
     hook(hwnd);
     hwnd
+}
+
+/// opti-vicity: a title's top-level window is named "opti vicity" from its creation (the launcher's
+/// name; it was the title's), as in our engines before. `LARP_CAPTION_GAME=1`: the title's own.
+fn ours_named(parent: HWND) -> bool {
+    static GAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    parent.is_null() && !*GAME.get_or_init(|| std::env::var("LARP_CAPTION_GAME").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// See [`CreateWindowExW`].
@@ -184,6 +192,7 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let name = if ours_named(parent) { c"opti vicity".as_ptr().cast() } else { name };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(

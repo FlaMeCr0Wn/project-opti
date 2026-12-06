@@ -627,7 +627,7 @@ fn send_state() {
             esc(&game),
             game_ok,
             c.series_x,
-            c.overlay,
+            esc(&c.overlay),
             c.small_card,
             c.mouse,
             c.diagnostic,
@@ -1186,7 +1186,6 @@ fn on_page(text: &str) {
                 let c = &mut st.cfg;
                 match key {
                     "series_x" => c.series_x = on,
-                    "overlay" => c.overlay = on,
                     "small_card" => c.small_card = on,
                     "diagnostic" => c.diagnostic = on,
                     "mouse" => c.mouse = value.parse().unwrap_or(1.0),
