@@ -1,5 +1,5 @@
 # The engine's compiled shaders the launcher downloads (shader-replace.zip on this repo's release).
 # Written by scripts\build-launcher.ps1 -Package; empty until that release is published.
-tag=
-size=
-sha256=
+tag=shaders-2026-12-06
+size=10992031
+sha256=3f62230d2ae8aca3292c205b309155dab33b60e2619634d6529787ae00616e6f

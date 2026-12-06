@@ -25,22 +25,26 @@ if ($Share) {
 }
 
 function Build {
+    # cargo writes its progress to stderr: with "Stop", PowerShell 5.1 takes that for an error when
+    # the output is redirected.
+    $ErrorActionPreference = 'Continue'
     Push-Location $root
     try { cargo build --locked --release -p opti-vicity --target-dir $out } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 
 if ($Package) {
-    # The shaders compiled afresh (apps\larp\build.rs runs again when its output folder is gone),
-    # so the zip holds no file of an older build.
-    $shaders = Join-Path $root "$out\shader-replace"
+    # The shaders compiled afresh, so the zip holds no file of an older build: apps\larp\build.rs
+    # writes them to target\shader-replace whatever the target folder, and runs again when that
+    # folder is gone.
+    $shaders = Join-Path $root 'target\shader-replace'
     if (Test-Path $shaders) { Remove-Item -Recurse -Force $shaders }
 }
 Build
 $exe = Join-Path $root "$out\release\opti-vicity.exe"
 if (-not $Package) { Write-Host "Built: $exe"; return }
 
-$shaders = Join-Path $root "$out\shader-replace"
+$shaders = Join-Path $root 'target\shader-replace'
 if (-not (Get-ChildItem $shaders -Recurse -Filter *.dxil | Select-Object -First 1)) { throw "no compiled shaders in $shaders" }
 $pkg = Join-Path $root 'target\package'
 if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
