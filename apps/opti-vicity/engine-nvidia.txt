@@ -2,4 +2,4 @@
 # Written by scripts\build-launcher.ps1 -Package; empty: none published.
 tag=engine-2026-12-06
 size=11002697
-sha256=405d10b2b9bf84eb97e33fccf6c73d3893e8f17892cec78c9491382f70ace49b
+sha256=68f380ba697b76ba4a1f644633ba9583ed3679eeddd478809df57f57cbfac903
