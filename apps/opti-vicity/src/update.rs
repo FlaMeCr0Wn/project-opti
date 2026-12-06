@@ -315,7 +315,7 @@ mod tests {
         let list = format!(
             "[{},{},{},{},{}]",
             rel("v2.1.0-aaaaaaa", true, &exe("v2.1.0-aaaaaaa")),
-            rel("shaders-2026-12-06", false, r#"{"name":"shader-replace.zip","size":5,"digest":null,"browser_download_url":"x"}"#),
+            rel("shaders-2026-12-06", false, r#"{"name":"engine-nvidia.zip","size":5,"digest":null,"browser_download_url":"x"}"#),
             rel("v2.0.2-bbbbbbb", false, &exe("v2.0.2-bbbbbbb")),
             rel("v2.0.9-ccccccc", false, ""),
             rel("v1.7.0-ec39d90", false, &exe("v1.7.0-ec39d90")),

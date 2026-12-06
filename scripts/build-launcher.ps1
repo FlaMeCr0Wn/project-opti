@@ -5,11 +5,11 @@
 #                                         -Share, plus what a release carries, in target\package:
 #     opti-vicity.exe     the launcher's release, tagged v<version>-<commit> (raise
 #                         apps/opti-vicity/Cargo.toml's version first: installed launchers update to it)
-#     shader-replace.zip  this exe's engine's compiled shaders (NVIDIA and other cards)
+#     engine-nvidia.zip   this exe's engine's compiled shaders (NVIDIA and the other cards but AMD)
 #     engine-amd.zip      larp's engine for AMD cards (its AMD branch: opti-vicity-amd.exe and its
 #                         own shaders), built from -AmdTree; left out without -AmdTree
 #   The two zips go on one release (-FilesTag, default engine-<date>); their tag, size and SHA-256
-#   are written to apps\opti-vicity\shader-replace.txt and engine-amd.txt, and the launcher is
+#   are written to apps\opti-vicity\engine-nvidia.txt and engine-amd.txt, and the launcher is
 #   built again so the exe carries them.
 # The launcher downloads on the first Play: Direct3D 12 from Microsoft's NuGet and the zip for the
 # card from this repository's release; DLSS/FSR from NVIDIA's and AMD's GitHub by its buttons.
@@ -73,7 +73,7 @@ $pkg = Join-Path $root 'target\package'
 if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
 New-Item -ItemType Directory $pkg | Out-Null
 Write-Host "Package in ${pkg}:"
-Pack $shaders (Join-Path $pkg 'shader-replace.zip') (Join-Path $root 'apps\opti-vicity\shader-replace.txt') "The engine's compiled shaders the launcher downloads on NVIDIA and other cards"
+Pack $shaders (Join-Path $pkg 'engine-nvidia.zip') (Join-Path $root 'apps\opti-vicity\engine-nvidia.txt') "The engine's compiled shaders the launcher downloads on NVIDIA and other cards"
 
 $amdTxt = Join-Path $root 'apps\opti-vicity\engine-amd.txt'
 if ($AmdTree) {

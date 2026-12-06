@@ -95,7 +95,7 @@ O launcher baixa, conferindo tamanho e SHA-256 (`work.rs`):
 | Pasta | De onde |
 |---|---|
 | `D3D12\` | Agility SDK do NuGet da Microsoft (`D3D12_VERSION`). |
-| `shader-replace\` | `shader-replace.zip` da release deste repositório (tag, tamanho e hash em `shader-replace.txt`). |
+| `shader-replace\` | Em placa NVIDIA (e as outras que não são AMD): `engine-nvidia.zip` da release deste repositório (tag, tamanho e hash em `engine-nvidia.txt`). |
 | `amd\` | Só em placa AMD: `engine-amd.zip` da mesma release (`engine-amd.txt`): `opti-vicity-amd.exe`, os shaders dele e uma cópia do `D3D12\`. |
 | `dlss\` | GitHub da NVIDIA (`DLSS_TAG`), pelo botão. |
 | `fidelityfx\` | GitHub da AMD (`FIDELITYFX_TAG`), pelo botão. |
@@ -107,9 +107,10 @@ Opcionais, da pessoa: `background-video.mp4`, `background.png`, `title.png`.
 
 ## 5. Release
 
-`scripts\build-launcher.ps1 -Package` compila sem caminhos deste PC, gera `target\package\shader-replace.zip`,
-grava `shader-replace.txt` e compila de novo. Publique primeiro a release de shaders (com a tag do
-arquivo), depois a do `opti-vicity.exe`.
+`scripts\build-launcher.ps1 -Package -AmdTree <checkout do base-larp-amd>` compila sem caminhos deste PC, gera
+`target\package\engine-nvidia.zip` e `engine-amd.zip`, grava `engine-nvidia.txt` e `engine-amd.txt` e compila de novo.
+Publique primeiro a release dos dois zips (com a tag dos arquivos, sem marcar como "Latest"), depois a do
+`opti-vicity.exe`.
 
 Atualizações (`update.rs`): ao abrir, o launcher lê as releases pela API do GitHub e oferece a mais nova com
 tag `v<versão>` (ou `v<versão>-<commit>`), nem rascunho nem pré-release, que tenha um `opti-vicity.exe` maior
