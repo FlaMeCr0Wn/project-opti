@@ -9,13 +9,13 @@
   `larp-core/src/policy.rs` sem a pasta onde foi compilado.
 - Compilar: `cargo build --release -p opti-vicity` (launcher com o motor dentro; sem `diagnostics`, que custa
   quadros). Release: suba a `version` de `apps/opti-vicity/Cargo.toml` (os launchers instalados se
-  atualizam pela tag `v<versão>`) e rode `scripts\build-launcher.ps1 -Package -AmdTree <checkout do base-larp-amd>`.
+  atualizam pela tag `v<versão>`) e rode `scripts\build-launcher.ps1 -Package -AmdTree <checkout do engine-amd>`.
   O launcher baixa ao lado do exe `D3D12\`, `shader-replace\` (ou `amd\` numa placa AMD), `dlss\` e `fidelityfx\`;
   nada disso vai para o repositório.
-- **AMD**: o larp mantém a AMD num ramo próprio (`amd-test`). O nosso é o ramo `base-larp-amd` = `base-larp` mais o
+- **AMD**: o larp mantém a AMD num ramo próprio (`amd-test`). O nosso é o ramo `engine-amd` = `engine-nvidia` mais o
   diff do `amd-test` mesclado no `main` do larp (só `crates apps/larp shaders locales`). Dele sai o `larp.exe` que vai
   como `opti-vicity-amd.exe` no `engine-amd.zip`; numa placa AMD o launcher roda esse (`settings::amd_engine`).
-  Mudança no launcher: faça no `base-larp` e mescle no `base-larp-amd`.
+  Mudança no launcher: faça no `engine-nvidia` e mescle no `engine-amd`.
 - Motor no larp `main` 56e8ad0 (v1.2.0 e mais); AMD no `amd-test` d7200c7 mesclado nele (clone em `repos\larp-git`, ramo `opti-amd`). Para atualizar, aplique como patch o
   `git diff <antigo> <novo>` de `crates apps/larp shaders locales` (sem `apps/larp/src/main.rs`) e o do `main.rs`
   reescrito para `apps/larp/src/lib.rs`; ajuste à mão o que for rejeitado e confira com

@@ -107,7 +107,7 @@ Opcionais, da pessoa: `background-video.mp4`, `background.png`, `title.png`.
 
 ## 5. Release
 
-`scripts\build-launcher.ps1 -Package -AmdTree <checkout do base-larp-amd>` compila sem caminhos deste PC, gera
+`scripts\build-launcher.ps1 -Package -AmdTree <checkout do engine-amd>` compila sem caminhos deste PC, gera
 `target\package\engine-nvidia.zip` e `engine-amd.zip`, grava `engine-nvidia.txt` e `engine-amd.txt` e compila de novo.
 Publique primeiro a release dos dois zips (com a tag dos arquivos, sem marcar como "Latest"), depois a do
 `opti-vicity.exe`.
