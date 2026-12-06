@@ -1,11 +1,16 @@
 //! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! VIctory and Darner (`painted/*`). opti-vicity: every panel in its look (`painted/ours.rs`): the
+//! others are described by `perf` ([`Card`]) and painted by a thread of their own ([`card`]); the
+//! pipelines' notice too ([`pipelines_notice`]).
 
 mod canvas;
+mod ours;
 mod paint;
 mod small;
+
+pub(crate) use ours::{Card, GRAPH_BARS, Item, Tone};
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -139,7 +144,8 @@ impl Recorder {
     }
 }
 
-fn output() -> (u32, u32) {
+/// The output's size the panels were last asked for (1920 x 1080 before any).
+pub(crate) fn output() -> (u32, u32) {
     match OUTPUT.load(Ordering::Relaxed) {
         0 => (1920, 1080),
         v => ((v >> 32) as u32, v as u32),
@@ -167,8 +173,7 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        let canvas = small::paint(&s, s.height);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
@@ -179,32 +184,48 @@ fn paint_loop(from: Receiver<Snapshot>) {
     }
 }
 
-/// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to
-/// 1) at each row.
-fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
-    // The colour chosen in the menu, at the picture's corners (top left, top right, bottom left,
-    // bottom right).
-    let colour = super::panels::background();
-    let rows = px.len() / (w as usize * 4).max(1);
-    for (y, row) in px.chunks_exact_mut((w * 4) as usize).enumerate() {
-        let s = strength(y).clamp(0.0, 1.0);
-        if s <= 0.0 {
-            continue;
+/// The panels `perf` describes, to the painting thread ([`card`]); none until the first.
+static CARDS: Mutex<Option<Sender<(Card, super::perf::Size)>>> = Mutex::new(None);
+
+/// Paints `card`, made for the panel at `size`, on the cards' own thread, and shows it in the
+/// corner if the panel is still at that size.
+pub(crate) fn card(card: Card, size: super::perf::Size) {
+    let mut held = CARDS.lock().unwrap_or_else(|e| e.into_inner());
+    let to = held.get_or_insert_with(|| {
+        let (to, from) = std::sync::mpsc::channel::<(Card, super::perf::Size)>();
+        let _ = std::thread::Builder::new().name("larp-perf-card".into()).spawn(move || card_loop(from));
+        to
+    });
+    if to.send((card, size)).is_err() {
+        *held = None;
+    }
+}
+
+fn card_loop(from: Receiver<(Card, super::perf::Size)>) {
+    while let Ok(mut c) = from.recv() {
+        // Only the newest.
+        while let Ok(newer) = from.try_recv() {
+            c = newer;
         }
-        let fy = y as f32 / rows.max(2).saturating_sub(1) as f32;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let fx = x as f32 / w.max(2).saturating_sub(1) as f32;
-            let a = f32::from(p[3]) / 255.0;
-            let under = s * (1.0 - a);
-            for i in 0..3 {
-                let top = colour[0][i] + (colour[1][i] - colour[0][i]) * fx;
-                let bottom = colour[2][i] + (colour[3][i] - colour[2][i]) * fx;
-                let at = top + (bottom - top) * fy;
-                p[i] = (f32::from(p[i]) + under * at).round().min(255.0) as u8;
-            }
-            p[3] = ((a + under) * 255.0).round() as u8;
+        let (_, height) = output();
+        let canvas = ours::paint(&c.0, small::scale(height) * super::panels::scale());
+        let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+        // Under the sampler's lock, which a change of size takes: a picture made as the panel
+        // changes is not shown after.
+        let _held = super::perf::guard();
+        if super::perf::size() == c.1 {
+            super::show_painted_in_corner(shows(strip));
         }
     }
+}
+
+/// The pipelines' notice in the middle of the output: the launcher's pill, filled as `made` of
+/// `of` are, `title` and the count on it.
+pub(crate) fn pipelines_notice(title: &str, made: u64, of: u64) {
+    let (_, height) = output();
+    let done = if of == 0 { 1.0 } else { made as f32 / of as f32 };
+    let canvas = ours::pill(title, &format!("{made} / {of}"), done, small::scale(height));
+    super::show_painted_at_top(shows(Arc::new((canvas.w, canvas.h, straight(&canvas.px)))));
 }
 
 /// Premultiplied RGBA bytes as straight-alpha pixels.
@@ -282,10 +303,7 @@ mod tests {
                 counted: true,
                 height: h,
             };
-            let mut canvas = small::paint(&s, h);
-            shade(&mut canvas.px, canvas.w, |_| {
-                0.9 * super::super::panels::opacity()
-            });
+            let canvas = small::paint(&s, h);
             let shown = straight(&canvas.px);
             let mut px = vec![[70u8, 80, 90]; (w * h) as usize];
             let (x0, y0) =
@@ -308,6 +326,130 @@ mod tests {
                 out,
             )
             .expect("written");
+        }
+    }
+    /// opti-vicity's panels and the pipelines' notice over a picture of a 1920 x 1080 output,
+    /// written as BMP files where `LARP_PANEL_PICTURES` says (nothing is written without it).
+    #[test]
+    fn ours_pictures() {
+        let Some(dir) = std::env::var_os("LARP_PANEL_PICTURES") else {
+            return;
+        };
+        let (w, h) = (1920u32, 1080u32);
+        let k = small::scale(h);
+        let times: Vec<f32> = (0..GRAPH_BARS).map(|i| if i % 37 == 0 { 31.0 } else { 16.0 + (i % 7) as f32 * 0.4 }).collect();
+        let head = Item::Head { fps: "60".into(), shown: Some("120".into()), ms: "16.6 ms".into() };
+        let l = |a: &str, b: &str, t: Tone| Item::Line(a.into(), b.into(), t);
+        let medium = Card::Column {
+            least: 290.0,
+            items: vec![
+                head.clone(),
+                Item::Graph(times.clone()),
+                l("1% low", "52 fps  19.2 ms", Tone::Value),
+                l("0,1% low", "41 fps  24.4 ms", Tone::Value),
+                l("mais longo", "33 fps  31.0 ms", Tone::Dim),
+                l("GPU", "88%  ·  412 MB/frame", Tone::Value),
+                l("Commit", "9.8 GB", Tone::Value),
+                l("VRAM", "9.1 / 10.2 / 11.0 GB", Tone::Value),
+                Item::Meter { parts: vec![(0.42, [86, 156, 255]), (0.25, [255, 146, 72]), (0.12, [96, 206, 124])], mark: Some(0.93), thick: 5.0 },
+                Item::Pool("streamed".into(), [86, 156, 255], "4.6 GB".into()),
+                Item::Meter { parts: vec![(0.42, [86, 156, 255])], mark: None, thick: 2.0 },
+                Item::Pool("textures".into(), [255, 146, 72], "2.7 GB".into()),
+                Item::Meter { parts: vec![(0.25, [255, 146, 72])], mark: None, thick: 2.0 },
+                l("pipelines", "60627", Tone::Value),
+                l("compilando", "16 agora, 120 na fila", Tone::Warn),
+            ],
+        };
+        let full = Card::Column {
+            least: 320.0,
+            items: vec![
+                head.clone(),
+                Item::Graph(times.clone()),
+                l("Console", "Xbox Series X", Tone::Value),
+                l("Resolução", "1280×720 → 1920×1080", Tone::Value),
+                l("Upscaler", "DLSS", Tone::Value),
+                l("Geração de quadros", "DLSS 2×", Tone::Value),
+                Item::Rule,
+                l("1% low", "52 fps  19.2 ms", Tone::Value),
+                l("0,1% low", "41 fps  24.4 ms", Tone::Value),
+                l("mais longo", "33 fps  31.0 ms", Tone::Dim),
+                l("CPU", "34%", Tone::Value),
+                l("GPU", "88%", Tone::Value),
+                l("RAM", "7.2 GB  ·  18.4 / 32 GB", Tone::Value),
+                l("VRAM", "9.1 / 11.0 GB", Tone::Value),
+                l("pipelines", "60627", Tone::Value),
+                Item::Rule,
+                Item::Foot("AMD Ryzen 7 5800X3D 8-Core Processor".into()),
+                Item::Foot("NVIDIA GeForce RTX 3080 Ti".into()),
+                Item::Foot("32 GB RAM  ·  opti-vicity 2.0.1".into()),
+            ],
+        };
+        let simple = Card::Bar {
+            fps: "60".into(),
+            shown: Some("120".into()),
+            ms: "16.6 ms".into(),
+            cells: vec![
+                ("1% low".into(), "52".into(), Tone::Value),
+                ("GPU".into(), "88%".into(), Tone::Value),
+                ("RAM".into(), "7.2 GB".into(), Tone::Value),
+                ("VRAM".into(), "9.1 / 11.0 GB".into(), Tone::Warn),
+            ],
+        };
+        let snapshot = Snapshot { fps: 60.0, frame_ms: 16.7, low1_fps: 56.0, generation: (2, false), screen_fps: 120.0, counted: true, height: h };
+        let pictures = [
+            ("small", small::paint(&snapshot, h), false),
+            ("simple", ours::paint(&simple, k), false),
+            ("medium", ours::paint(&medium, k), false),
+            ("full", ours::paint(&full, k), false),
+            ("pill", ours::pill("Compilando pipelines", "530 / 60627", 530.0 / 2000.0, k), true),
+        ];
+        for (name, canvas, middle) in pictures {
+            let shown = straight(&canvas.px);
+            // A sunset-like picture under it.
+            let mut px: Vec<[u8; 3]> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                    [(200.0 - 120.0 * y) as u8, (120.0 + 60.0 * x - 80.0 * y) as u8, (90.0 + 100.0 * y) as u8]
+                })
+                .collect();
+            let (x0, y0) = if middle {
+                ((w - canvas.w) / 2, (h - canvas.h) / 2)
+            } else {
+                super::super::panels::place((canvas.w, canvas.h), (w, h), (14 * h).div_ceil(941))
+            };
+            for y in 0..canvas.h.min(h.saturating_sub(y0)) {
+                for x in 0..canvas.w.min(w.saturating_sub(x0)) {
+                    let [r, g, b, a] = shown[(y * canvas.w + x) as usize];
+                    let d = &mut px[((y0 + y) * w + x0 + x) as usize];
+                    let mix = |o: u8, c: u8| ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255) as u8;
+                    *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
+                }
+            }
+            // Cut to the panel and a margin, as a BMP (bottom-up rows, BGR).
+            let (cw, ch) = ((x0 + canvas.w + 40).min(w), (y0 + canvas.h + 40).min(h));
+            let (cx, cy) = (x0.saturating_sub(40), y0.saturating_sub(40));
+            let (bw, bh) = (cw - cx, ch - cy);
+            let row = (bw * 3).next_multiple_of(4);
+            let mut out = Vec::new();
+            out.extend(b"BM");
+            out.extend((54 + row * bh).to_le_bytes());
+            out.extend(0u32.to_le_bytes());
+            out.extend(54u32.to_le_bytes());
+            out.extend(40u32.to_le_bytes());
+            out.extend(bw.to_le_bytes());
+            out.extend(bh.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(24u16.to_le_bytes());
+            out.extend([0u8; 24]);
+            for y in (cy..ch).rev() {
+                let start = out.len();
+                for x in cx..cw {
+                    let [r, g, b] = px[(y * w + x) as usize];
+                    out.extend([b, g, r]);
+                }
+                out.resize(start + row as usize, 0);
+            }
+            std::fs::write(std::path::Path::new(&dir).join(format!("ours-{name}.bmp")), out).expect("written");
         }
     }
 }

@@ -455,8 +455,10 @@
         <div class="row" id="nvHeapRow" hidden><div class="t"><b data-en="NVIDIA shader heap">Heap de shaders da NVIDIA</b><span id="nvHeapS"></span></div>
           <select class="sm" id="nvHeapSel" onchange="setNvHeap(this.value)">
             <option value="0" data-en="Driver's (512 MB)">Do driver (512 MB)</option><option value="1024">1024 MB</option><option value="2048" data-en="2048 MB (rec.)">2048 MB (rec.)</option></select></div>
-        <div class="row"><div class="t"><b data-en="Performance panel (F9 shows and hides it)">Painel de desempenho (F9 mostra e esconde)</b><span data-en="The engine's panel over the game from the start: fps, frame times, memory and the card's memory">O painel do motor por cima do jogo desde o início: fps, tempo de quadro, memória e memória da placa</span></div>
-          <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
+        <div class="row"><div class="t"><b data-en="Performance panel">Painel de desempenho</b><span data-en="The size shown from the start; F9 in the game goes through them: small, simple, medium, complete and off">O tamanho mostrado desde o início; o F9 no jogo passa por eles: pequeno, simples, médio, completo e desligado</span></div>
+          <select class="sm" data-set="overlay">
+            <option value="off" data-en="Off">Desligado</option><option value="small" data-en="Small">Pequeno</option><option value="simple" data-en="Simple">Simples</option>
+            <option value="medium" data-en="Medium">Médio</option><option value="full" data-en="Complete">Completo</option></select></div>
       </div>
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="The engine compiles every shader and pipeline inside the game: it holds the menu and the loading screen until they are made, with a count at the top. The first time takes a while; after that it is quick.">O motor compila todos os shaders e pipelines dentro do jogo: segura o menu e a tela de loading até ficarem prontos, com a contagem no topo. A primeira vez demora; depois é rápido.</p>
         <div class="row"><div class="t"><b data-en="Clear the shaders">Limpar os shaders</b><span id="cleanS" data-en="Deletes the compiled shaders and pipelines and the graphics driver's cache for the engine, so the next start compiles them again (after a driver update, or when the picture looks wrong). The list of what the game creates stays, so they are still made at the menu. The save is not touched.">Apaga os shaders e pipelines compilados e o cache do driver de vídeo para o motor, para a próxima partida compilar tudo de novo (depois de atualizar o driver, ou quando a imagem parecer errada). A lista do que o jogo cria fica, então tudo continua sendo feito no menu. O save não é tocado.</span></div>
@@ -734,7 +736,7 @@ const KEYS_GAME = [
 ];
 const KEYS_OPTI = [
   [[['F10']], 'Menu do motor (upscaler, geração de quadros, teclas e mais)', 'Engine menu (upscaler, frame generation, keys and more)'],
-  [[['F9']], 'Mostra ou esconde o painel de desempenho', 'Shows or hides the performance panel'],
+  [[['F9']], 'Troca o tamanho do painel de desempenho (pequeno, simples, médio, completo, desligado)', 'Changes the performance panel\x27s size (small, simple, medium, complete, off)'],
   [[['F8']], 'Marca um momento no log', 'Marks a moment in the log', 'Só no modo diagnóstico', 'Diagnostic mode only'],
 ];
 function keyRows(rows){
@@ -942,7 +944,7 @@ function demo(cmd){
   if (cmd === 'update') return demoUpdate();
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', version:'2.0.0', build:'demo', update: /update/.test(location.hash) ? '2.0.1' : null, busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
-    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', ray_tracing:'hardware', reflex:true, windowed:false, frame_rate:'60', prompts:'auto'},
+    cfg:{series_x:false, overlay:'medium', small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', ray_tracing:'hardware', reflex:true, windowed:false, frame_rate:'60', prompts:'auto'},
     dlss:false, fsr:true, engineFiles:!/first/.test(location.hash), counting:false, nvidia:true, dxcache: 9.2*1073741824, nvheap:512, nvheapBusy:false,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
   onMessage({t:'ram', total:32*1073741824, avail:21*1073741824, wanted:20*1073741824, warn:false, top:[]});

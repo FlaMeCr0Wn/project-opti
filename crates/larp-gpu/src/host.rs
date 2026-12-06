@@ -13468,6 +13468,17 @@ impl Meter {
         }
         let Some(caption) = &self.caption else { return };
         let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        // opti-vicity: a window named ours (`larp_hle`'s CreateWindowExW) gets our caption, as in our
+        // engines before: `opti vicity | 30 FPS | 33.3 ms | 5123 draws`, with frame generation the
+        // frames shown too (`30 FPS (FG 60)`).
+        let ours = caption.iter().copied().eq("opti vicity".encode_utf16());
+        let text = if ours {
+            let (each, _, _, _) = crate::overlay::perf::generation();
+            let rate = if each > 1 { format!("{fps:.0} FPS (FG {:.0})", fps * f64::from(each)) } else { format!("{fps:.0} FPS") };
+            format!(" | {rate} | {ms:.1} ms | {draws:.0} draws")
+        } else {
+            text
+        };
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -14485,6 +14496,14 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
+    }
+
+    /// The active adapter's name, as DXGI gives it (opti-vicity's complete panel).
+    pub(crate) fn adapter_name(&self) -> Option<String> {
+        // SAFETY: plain DXGI descriptor query on the live adapter.
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        Some(String::from_utf16_lossy(&desc.Description[..len]).trim().to_owned())
     }
 
     /// Whether the active adapter is a native Windows NVIDIA Blackwell GPU

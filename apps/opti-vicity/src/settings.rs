@@ -30,8 +30,9 @@ pub struct Config {
     pub game: Option<PathBuf>,
     /// The console the title runs as (`--console series-x` or `series-s`).
     pub series_x: bool,
-    /// The engine's performance panel from the start (`LARP_PERF_OVERLAY`; F9 shows and hides it).
-    pub overlay: bool,
+    /// The engine's performance panel from the start (`LARP_PERF_OVERLAY`; F9 goes through its
+    /// sizes): "off", "small", "simple", "medium" or "full".
+    pub overlay: String,
     /// An 8 GB card: the top texture level dropped (`LARP_TEXTURE_DETAIL`).
     pub small_card: bool,
     /// Mouse look speed (`LARP_MOUSE_SENS`).
@@ -68,7 +69,7 @@ impl Default for Config {
         Self {
             game: None,
             series_x: false,
-            overlay: true,
+            overlay: "medium".into(),
             small_card: false,
             mouse: 1.0,
             diagnostic: false,
@@ -99,7 +100,6 @@ impl Config {
             match key {
                 "game" if !value.is_empty() => cfg.game = Some(PathBuf::from(value)),
                 "series_x" => cfg.series_x = on,
-                "overlay" => cfg.overlay = on,
                 "small_card" => cfg.small_card = on,
                 "mouse" => cfg.mouse = value.parse().unwrap_or(1.0),
                 "diagnostic" => cfg.diagnostic = on,
@@ -120,6 +120,9 @@ impl Config {
         let value = value.trim().to_ascii_lowercase();
         let on = value == "1";
         match key {
+            // (Before 2.0.1 a switch: 1 was larp's medium panel.)
+            "overlay" if matches!(value.as_str(), "0" | "1") => self.overlay = if on { "medium" } else { "off" }.into(),
+            "overlay" if matches!(value.as_str(), "off" | "small" | "simple" | "medium" | "full") => self.overlay = value,
             "ray_tracing" if matches!(value.as_str(), "off" | "hardware") => self.ray_tracing = value,
             "reflex" => self.reflex = on,
             "windowed" => self.windowed = on,
@@ -135,7 +138,7 @@ impl Config {
         let lines = [
             format!("game={game}"),
             format!("series_x={}", u8::from(self.series_x)),
-            format!("overlay={}", u8::from(self.overlay)),
+            format!("overlay={}", self.overlay),
             format!("small_card={}", u8::from(self.small_card)),
             format!("mouse={}", self.mouse),
             format!("diagnostic={}", u8::from(self.diagnostic)),
@@ -263,6 +266,10 @@ pub fn game_folder(path: &Path) -> Option<PathBuf> {
 const PLAY: &[(&str, &str)] = &[
     ("LARP_DS_TRIGGERS", "1"),
     ("LARP_TRAINER", "1"),
+    // The game's window as ours: a dark title bar whatever the system's theme (larp's follows it).
+    ("LARP_DARK_TITLE", "1"),
+    // The launcher's version, for the complete performance panel's last line.
+    ("OPTI_VERSION", env!("CARGO_PKG_VERSION")),
 ];
 
 /// The environment the engine runs with: larp's play set ([`PLAY`]), the launcher's
@@ -322,10 +329,10 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     if portuguese() {
         put(&mut set, "LARP_LANGUAGE", Some("pt-BR".into()));
     }
-    // The launcher's overlay switch: larp's performance panel (F9) shown from the start.
-    // Off leaves larp's default (hidden until F9).
-    if cfg.overlay {
-        put(&mut set, "LARP_PERF_OVERLAY", Some("1".into()));
+    // The performance panel (F9) from the start, at the size picked (larp's names: `mini` for the
+    // small one). Off leaves larp's default (hidden until F9).
+    if cfg.overlay != "off" {
+        put(&mut set, "LARP_PERF_OVERLAY", Some(if cfg.overlay == "small" { "mini".into() } else { cfg.overlay.clone() }));
     }
     // Ray tracing off (our switch in larp-gpu's rt.rs); on is larp's own.
     if cfg.ray_tracing == "off" {

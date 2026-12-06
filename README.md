@@ -39,3 +39,5 @@ O resultado é `target\release\opti-vicity.exe`. Para uma release: `scripts\buil
 ## Créditos e licença
 
 Motor baseado no larp e no VIctory (Marvisak). GPL-3.0-or-later ([LICENSE](LICENSE)).
+Os painéis de desempenho Simples e Completo vêm do nosso overlay anterior, que veio do Neptune (Dolberth, overlay de
+zm0kie); o Completo segue o painel de telemetria do Skunk.
