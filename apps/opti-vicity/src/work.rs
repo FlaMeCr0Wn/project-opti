@@ -623,4 +623,14 @@ CertUtil: ok
         assert_eq!(release_entry(&text), Some(("shaders-1", 123, hash)));
         assert_eq!(release_entry("tag=\nsize=\nsha256=\n"), None);
     }
+
+    #[test]
+    fn the_files_this_exe_names_are_empty_or_complete() {
+        // A tag written but not read (a line out of place) would leave the launcher without its files.
+        for text in [SHADER_REPLACE, ENGINE_AMD] {
+            let tag = text.lines().find_map(|l| l.trim().strip_prefix("tag="));
+            assert_eq!(tag.is_some_and(|t| !t.trim().is_empty()), release_entry(text).is_some(), "{text}");
+            assert!(tag.is_some(), "{text}");
+        }
+    }
 }

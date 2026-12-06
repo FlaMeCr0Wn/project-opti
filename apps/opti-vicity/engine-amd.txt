@@ -1,5 +1,5 @@
 # larp's engine for AMD cards the launcher downloads on an AMD card (engine-amd.zip on this repo's release).
-# Written by scripts\build-launcher.ps1 -Package -AmdTree <base-larp-amd checkout>; empty: none published.
-tag=
-size=
-sha256=
+# Written by scripts\build-launcher.ps1 -Package; empty: none published.
+tag=engine-2026-12-06
+size=17743706
+sha256=387ee5104f9b02c3b2b82249817dea2941d0ce976bc8ce676726f79cbb4e20c2
