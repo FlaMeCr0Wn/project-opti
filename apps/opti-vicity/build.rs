@@ -111,11 +111,13 @@ fn label() {
     let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=OPTI_BUILD={commit}");
     if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from) {
-        let branch = git(&["symbolic-ref", "-q", "HEAD"]).map(|r| dir.join(r));
+        // In a worktree the branches and packed-refs are in the main repository's folder.
+        let common = git(&["rev-parse", "--git-common-dir"]).map(|c| root.join(c)).unwrap_or_else(|| dir.clone());
+        let branch = git(&["symbolic-ref", "-q", "HEAD"]).map(|r| common.join(r));
         for path in [
             Some(dir.join("HEAD")),
             branch,
-            Some(dir.join("packed-refs")),
+            Some(common.join("packed-refs")),
         ]
         .into_iter()
         .flatten()
