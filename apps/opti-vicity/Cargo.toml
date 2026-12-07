@@ -3,7 +3,7 @@ name = "opti-vicity"
 description = "The opti-vicity launcher: pick the game folder and the options, play (larp's engine inside)."
 # Its own (the engine crates keep the workspace one): the update check compares it with the tags
 # of this repository's releases (`v2.0.0-<commit>`), so a release raises it first.
-version = "2.0.2"
+version = "2.0.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
