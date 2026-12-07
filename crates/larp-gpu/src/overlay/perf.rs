@@ -204,6 +204,39 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 
 pub(crate) use sampler::frame;
 
+/// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
+/// panels use the mean duration of the slowest fraction of title frames.
+pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
+    let count = times.len();
+    if count < 100 {
+        return None;
+    }
+    let mut samples: Vec<_> = times.collect();
+    let one = count.div_ceil(100);
+    let tenth = count.div_ceil(1000);
+    let descending = |a: &f32, b: &f32| b.total_cmp(a);
+    samples.select_nth_unstable_by(one - 1, descending);
+    let tail = &mut samples[..one];
+    tail.sort_unstable_by(descending);
+    Some([tail.iter().sum::<f32>() / one as f32, tail[..tenth].iter().sum::<f32>() / tenth as f32, tail[0]])
+}
+
+#[cfg(test)]
+#[test]
+fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
+    for n in [0usize, 99, 100, 101, 200, 999, 1000, 1001, 3600] {
+        let mut times: Vec<_> = (0..n).map(|i| (i * 37 % 53 + 5) as f32).collect();
+        let got = frame_lows(times.iter().copied());
+        if n < 100 {
+            assert_eq!(got, None);
+            continue;
+        }
+        times.sort_by(|a, b| b.total_cmp(a));
+        let mean = |k: usize| times[..k].iter().sum::<f32>() / k as f32;
+        assert_eq!(got, Some([mean(n.div_ceil(100)), mean(n.div_ceil(1000)), times[0]]));
+    }
+}
+
 mod sampler {
     use std::collections::VecDeque;
     use std::sync::{Mutex, MutexGuard};
@@ -219,8 +252,6 @@ mod sampler {
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
-    /// The lows have a figure from this many frames on.
-    const LOWS_LEAST: usize = 100;
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
     const PRESENT_SAMPLES: usize = 5;
@@ -430,18 +461,9 @@ mod sampler {
 
         /// The last minute's frames: the slowest hundredth and the slowest thousandth of them,
         /// each as the mean of those frames' times (at least one frame), and the longest; none
-        /// before [`LOWS_LEAST`] frames.
+        /// before 100 frames (`super::frame_lows`).
         fn lows(&self) -> Option<[f32; 3]> {
-            if self.minute.len() < LOWS_LEAST {
-                return None;
-            }
-            let mut slowest: Vec<f32> = self.minute.iter().copied().collect();
-            slowest.sort_by(|a, b| b.total_cmp(a));
-            let low = |share: f32| {
-                let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
-                slowest[..k].iter().sum::<f32>() / k as f32
-            };
-            Some([low(0.01), low(0.001), slowest[0]])
+            super::frame_lows(self.minute.iter().copied())
         }
 
         fn head(&self) -> Item {
