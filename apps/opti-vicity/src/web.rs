@@ -614,7 +614,7 @@ fn send_state() {
             concat!(
                 r#"{{"t":"state","lang":"{}","version":{},"build":{},"update":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
                 r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"ray_tracing":{},"reflex":{},"windowed":{},"frame_rate":{},"prompts":{}}},"#,
-                r#""dlss":{},"fsr":{},"engineFiles":{},"counting":{},"nvidia":{},"dxcache":{},"nvheap":{},"nvheapBusy":{},"#,
+                r#""dlss":{},"fsr":{},"engineFiles":{},"pipes":{},"counting":{},"nvidia":{},"dxcache":{},"nvheap":{},"nvheapBusy":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
             if settings::portuguese() { "pt" } else { "en" },
@@ -642,6 +642,7 @@ fn send_state() {
             settings::dlss_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
             work::engine_files_missing().is_empty(),
+            pipelines_here(),
             st.counting,
             st.nvidia,
             st.dxcache.map_or("null".into(), |b| b.to_string()),
@@ -977,6 +978,169 @@ fn remove_cache(cache: &Path) -> u64 {
     left
 }
 
+/// Whether the engine's list of the title's pipelines ([`KEPT`]) is in the cache. Without it
+/// the first start compiles them all at the menu, and every one not seen before in play: Play
+/// offers first to import the list (and the compiled blobs) of another copy of larp's engine
+/// (`pipesbrowse`, [`import_pipelines`]).
+fn pipelines_here() -> bool {
+    has_list(&settings::cache_dir().join("pipelines"))
+}
+
+fn has_list(dir: &Path) -> bool {
+    std::fs::metadata(dir.join(KEPT[0])).is_ok_and(|m| m.is_file() && m.len() > 8) && dir.join(KEPT[1]).is_file()
+}
+
+/// The folder with larp's pipelines list ([`KEPT`]) in or under `root`: the package's folder,
+/// its `cache`, that `pipelines` itself, or another opti-vicity's `cache-larp`. The usual
+/// places first, then a few levels down (the blobs' folders and a bounded number of folders
+/// left out).
+fn find_pipelines(root: &Path) -> Option<PathBuf> {
+    const USUAL: [&str; 6] =
+        ["", "pipelines", r"cache\pipelines", r"cache-larp\pipelines", r"bin\cache\pipelines", r"opti-vicity\cache-larp\pipelines"];
+    if let Some(dir) = USUAL.iter().map(|p| root.join(p)).find(|d| has_list(d)) {
+        return Some(dir);
+    }
+    let mut level = vec![root.to_path_buf()];
+    let mut seen = 0;
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for dir in level {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let is_dir = entry.file_type().is_ok_and(|k| k.is_dir());
+                if !is_dir || entry.file_name().to_string_lossy().starts_with("blobs-") {
+                    continue;
+                }
+                let path = entry.path();
+                if has_list(&path) {
+                    return Some(path);
+                }
+                seen += 1;
+                if seen > 3000 {
+                    return None;
+                }
+                next.push(path);
+            }
+        }
+        level = next;
+    }
+    None
+}
+
+/// Play's offer when there is no pipelines list ([`pipelines_here`]): the person points at a
+/// folder of another copy of larp's engine (larp's package, another launcher's cache) and its
+/// list, the quad and drawn lists and the compiled blobs (`blobs-*`, used where this PC's driver
+/// and translator match) are copied into the cache. Only into a cache without a list: never
+/// over the one this PC wrote. The page hears `{"t":"pipes","ok":...}` at the end.
+fn import_pipelines() {
+    let title = t(
+        "Escolha a pasta do larp (ou outra com os pipelines já montados)",
+        "Choose larp's folder (or another one with the pipelines already made)",
+    );
+    let Some(root) = pick_folder(title, None) else {
+        // Back to the offer.
+        send(r#"{"t":"pipes","ok":false,"cancel":true}"#);
+        return;
+    };
+    let ours = settings::cache_dir().join("pipelines");
+    let fail = |text: &str| {
+        send_alert(t("Pipelines não importados", "Pipelines not imported"), text);
+        send(r#"{"t":"pipes","ok":false}"#);
+    };
+    let Some(from) = find_pipelines(&root) else {
+        return fail(t(
+            "Não achei os pipelines nessa pasta. Escolha a pasta do larp (a que tem cache\\pipelines, com created-pipelines.bin dentro).",
+            "No pipelines in that folder. Choose larp's folder (the one with cache\\pipelines, created-pipelines.bin inside).",
+        ));
+    };
+    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
+    if same(&from, &ours) {
+        return fail(t("Essa é a pasta do próprio launcher.", "That is the launcher's own folder."));
+    }
+    if pipelines_here() {
+        return fail(t(
+            "Este launcher já tem a lista de pipelines dele; ela não é trocada.",
+            "This launcher already has its own pipelines list; it is not replaced.",
+        ));
+    }
+    state(|st| st.busy = Busy::Preparing);
+    send_state();
+    let phase = t("Importando os pipelines…", "Importing the pipelines…");
+    send(&format!(r#"{{"t":"phase","text":{}}}"#, esc(phase)));
+    std::thread::spawn(move || {
+        let result = copy_pipelines(&from, &ours, phase);
+        if result.is_err() {
+            // A list cut short is not left behind: the next start writes its own.
+            for name in KEPT {
+                let _ = std::fs::remove_file(ours.join(name));
+            }
+        }
+        on_window(move || {
+            state(|st| st.busy = Busy::Idle);
+            send_state();
+            match result {
+                Ok(()) => send(r#"{"t":"pipes","ok":true}"#),
+                Err(e) => {
+                    send_alert(
+                        t("Pipelines não importados", "Pipelines not imported"),
+                        &format!("{}\n\n{e}", t("A cópia parou:", "The copy stopped:")),
+                    );
+                    send(r#"{"t":"pipes","ok":false}"#);
+                }
+            }
+        });
+    });
+}
+
+/// Copies [`KEPT`] and the `blobs-*` folders of `from` into `to` (a file already there is kept),
+/// saying how far it is in MB.
+fn copy_pipelines(from: &Path, to: &Path, phase: &'static str) -> std::io::Result<()> {
+    let blobs: Vec<PathBuf> = std::fs::read_dir(from)?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|k| k.is_dir()) && e.file_name().to_string_lossy().starts_with("blobs-"))
+        .map(|e| e.path())
+        .collect();
+    let total = KEPT.iter().map(|n| std::fs::metadata(from.join(n)).map_or(0, |m| m.len())).sum::<u64>()
+        + blobs.iter().map(|d| folder_size(d)).sum::<u64>();
+    let mut done = 0u64;
+    let mut said = std::time::Instant::now();
+    let mut tell = |done: u64, last: bool| {
+        if last || said.elapsed() >= std::time::Duration::from_millis(150) {
+            said = std::time::Instant::now();
+            let (d, n) = (done >> 20, total.max(1) >> 20);
+            on_window(move || send(&format!(r#"{{"t":"progress","done":{d},"total":{n},"phase":{}}}"#, esc(phase))));
+        }
+    };
+    std::fs::create_dir_all(to)?;
+    for name in KEPT {
+        let file = from.join(name);
+        if file.is_file() {
+            done += std::fs::copy(&file, to.join(name))?;
+            tell(done, false);
+        }
+    }
+    for dir in &blobs {
+        let mut stack = vec![(dir.clone(), to.join(dir.file_name().unwrap_or_default()))];
+        while let Some((src, dst)) = stack.pop() {
+            std::fs::create_dir_all(&dst)?;
+            for entry in std::fs::read_dir(&src)?.flatten() {
+                let target = dst.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    stack.push((entry.path(), target));
+                } else {
+                    let len = entry.metadata().map_or(0, |m| m.len());
+                    if !target.exists() {
+                        std::fs::copy(entry.path(), &target)?;
+                    }
+                    done += len;
+                    tell(done, false);
+                }
+            }
+        }
+    }
+    tell(total, true);
+    Ok(())
+}
+
 fn remove_contents(dir: &Path) -> u64 {
     let mut left = 0;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1110,6 +1274,7 @@ fn on_page(text: &str) {
             }
         }
         "browse" if idle => browse(),
+        "pipesbrowse" if idle => import_pipelines(),
         "showgame" => show_game(),
         "saves" => send_saves(),
         "saveopen" => open_saves(idle),
@@ -1411,14 +1576,31 @@ fn on_event(event: Event) {
 }
 
 fn browse() {
+    let start = state(|st| st.cfg.game.clone());
+    let title = t(
+        "Escolha a pasta do jogo (a que tem game_scarlett_master.exe)",
+        "Choose the game folder (the one with game_scarlett_master.exe)",
+    );
+    let Some(path) = pick_folder(title, start.as_deref()) else { return };
+    state(|st| match settings::game_folder(&path) {
+        Some(folder) => {
+            st.cfg.game = Some(folder);
+            st.cfg.save();
+        }
+        // Kept on screen so the person sees what was wrong.
+        None => st.cfg.game = Some(path),
+    });
+    send_state();
+    count();
+}
+
+/// The choose-a-folder dialog, opened at `start`.
+fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
     const BIF_RETURNONLYFSDIRS: u32 = 0x1;
     const BIF_NEWDIALOGSTYLE: u32 = 0x40;
     const BIF_NONEWFOLDERBUTTON: u32 = 0x200;
-    let start = state(|st| st.cfg.game.clone()).map(|g| wide(&g.display().to_string()));
-    let title = wide(t(
-        "Escolha a pasta do jogo (a que tem game_scarlett_master.exe)",
-        "Choose the game folder (the one with game_scarlett_master.exe)",
-    ));
+    let start = start.map(|g| wide(&g.display().to_string()));
+    let title = wide(title);
     let mut name = [0u16; 260];
     // SAFETY: a filled-in description; the returned list is freed below.
     unsafe {
@@ -1431,25 +1613,16 @@ fn browse() {
         info.lParam = start.as_ref().map_or(0, |s| s.as_ptr() as isize);
         let list = SHBrowseForFolderW(&info);
         if list.is_null() {
-            return;
+            return None;
         }
         let mut path = [0u16; 1024];
         let got = SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
         CoTaskMemFree(list as *const c_void);
-        if got {
-            let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-            let path = PathBuf::from(String::from_utf16_lossy(&path[..len]));
-            state(|st| match settings::game_folder(&path) {
-                Some(folder) => {
-                    st.cfg.game = Some(folder);
-                    st.cfg.save();
-                }
-                // Kept on screen so the person sees what was wrong.
-                None => st.cfg.game = Some(path),
-            });
-            send_state();
-            count();
+        if !got {
+            return None;
         }
+        let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..len])))
     }
 }
 
@@ -1760,6 +1933,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_larp_package_s_pipelines_are_found_and_copied() {
+        let root = std::env::temp_dir().join(format!("opti-pipes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let larp = root.join(r"larp-v1.2.3\cache\pipelines");
+        std::fs::create_dir_all(larp.join(r"blobs-windows-v1-abc\sub")).unwrap();
+        std::fs::write(larp.join("created-pipelines.bin"), b"VICPSOS1-records").unwrap();
+        std::fs::write(larp.join("created-shaders.bin"), b"VICPSHD1").unwrap();
+        std::fs::write(larp.join("drawn-pipelines.txt"), b"k1\n").unwrap();
+        std::fs::write(larp.join(r"blobs-windows-v1-abc\sub\one.bin"), b"blob").unwrap();
+        // The package's folder, its cache and the pipelines folder itself all lead to it.
+        for pick in [root.join("larp-v1.2.3"), root.join(r"larp-v1.2.3\cache"), larp.clone(), root.clone()] {
+            assert_eq!(find_pipelines(&pick).as_deref(), Some(larp.as_path()), "from {}", pick.display());
+        }
+        assert_eq!(find_pipelines(&root.join("nowhere")), None);
+        let ours = root.join(r"ours\pipelines");
+        copy_pipelines(&larp, &ours, "test").unwrap();
+        assert!(has_list(&ours));
+        assert_eq!(std::fs::read(ours.join("drawn-pipelines.txt")).unwrap(), b"k1\n");
+        assert_eq!(std::fs::read(ours.join(r"blobs-windows-v1-abc\sub\one.bin")).unwrap(), b"blob");
+        assert!(!ours.join("quad-pipelines.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_icon_gives_its_256_px_png() {
