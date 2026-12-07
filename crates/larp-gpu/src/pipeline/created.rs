@@ -959,6 +959,7 @@ mod tests {
         let [mut programs, mut kills, mut asked, mut went_on, mut changed, mut failed] = [0usize; 6];
         let mut named = Vec::new();
         for (short, (_, container, _)) in &stored.0 {
+            let short = format!("{short:016x}");
             let n = live_quad_kills(container);
             if n == 0 {
                 continue;
@@ -1014,7 +1015,7 @@ mod tests {
             .0
             .iter()
             .filter_map(|(short, (_, container, _))| {
-                larp_shader::emit::translate(container).err().map(|e| (short.clone(), e.to_string()))
+                larp_shader::emit::translate(container).err().map(|e| (format!("{short:016x}"), e.to_string()))
             })
             .collect();
         failed.sort();

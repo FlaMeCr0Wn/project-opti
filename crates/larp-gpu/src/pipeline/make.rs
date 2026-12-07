@@ -2992,7 +2992,7 @@ mod tests {
 
 #[cfg(test)]
 mod leave_out_tests {
-    use super::parse_leave_out;
+    use super::*;
 
     #[test]
     fn parses_prefixed_and_unprefixed_hashes_case_insensitively() {
