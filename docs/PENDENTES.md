@@ -20,6 +20,17 @@ PC de medida: Ryzen 7 5800X3D, RTX 3080 Ti 12 GB, 32 GB de RAM, saída 4K.
 - Travadas ao explorar o mapa: o `game.log` do larp anota cada espera de pipeline de 250 ms ou mais;
   achar a causa antes de mexer.
 - Portar, uma por vez e medidas, as nossas ideias de streaming e cópias que fizerem sentido no larp.
+- Do fork do Gimzzy (larp de 05/12 + CNF + Darner; fonte em `repos\GimzzyLarpSrcV3.0.0`, sem git;
+  crédito por nome, e ele pede que o nome "GIMZZY" fique no material dele):
+  - Fumaça, fogo, clarões de tiro e sangue como retângulos duros: na interpolação de 16 bits
+    (`v_interp_p2_f16`) o larp grava sempre a metade de baixo do registrador e ignora op_sel[3], o clamp e
+    o omod (`lower.rs`, `low_half`). O Gimzzy corrige em `emit/interphigh.rs` e no `lower.rs`
+    (`LARP_INTERP_HIGH_HALF=1`; correção do Darner). Muda a tradução: os pipelines compilam de novo uma vez.
+  - `LARP_PATCH_CLZERO` / `LARP_PATCH_WAITS` (`larp-loader/src/console_insn.rs`): troca `clzero` e
+    `monitorx`/`mwaitx` no código do jogo na primeira falha, em vez de tratar a exceção toda vez. Só
+    ajuda em processador Intel (o Ryzen tem essas instruções); medir.
+  - O resto (uns 30 interruptores do CNF ligados por padrão em `apps/larp/src/defaults.rs`) não foi
+    medido nem por ele; só um por vez, se uma run mostrar a causa que algum deles trata.
 
 ## 3. Launcher
 

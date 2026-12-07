@@ -543,6 +543,14 @@ Seu progresso não é apagado: fica guardado em save-backups (botão Ver backups
     <div class="acts"><label class="chk"><input type="checkbox" id="upscaleNoAsk"> <span data-en="Don't warn again">Não avisar de novo</span></label><span style="flex:1"></span><span id="upscaleActs" style="display:contents"></span></div>
   </div></div>
 
+  <!-- Play with no pipelines list yet: import the one of another copy of larp's engine. -->
+  <div class="modal" id="pipes"><div class="dlg">
+    <h3 data-en="Import pipelines already made?">Importar os pipelines já montados?</h3>
+    <p data-en="This launcher has no list of the game's pipelines yet. Without it the first Play compiles them all while the menu waits (several minutes), and each effect not seen before stutters the game the first time. If you have played with larp (or another copy of this launcher), point at its folder and its pipelines are copied here; your files there stay as they are.">Este launcher ainda não tem a lista de pipelines do jogo. Sem ela, o primeiro Jogar compila todos enquanto o menu espera (vários minutos), e cada efeito ainda não visto trava o jogo na primeira vez. Se você já jogou com o larp (ou com outra cópia deste launcher), aponte a pasta dele e os pipelines são copiados para cá; os seus arquivos lá continuam como estão.</p>
+    <div class="note"><b data-en="Which folder:">Qual pasta:</b> <span data-en="larp's own (the one with cache\pipelines and created-pipelines.bin inside), or that pipelines folder itself. The copy can take a few minutes; then the game starts by itself.">a do larp (a que tem cache\pipelines, com created-pipelines.bin dentro), ou a própria pasta pipelines. A cópia pode levar alguns minutos; depois o jogo abre sozinho.</span></div>
+    <div class="acts"><label class="chk"><input type="checkbox" id="pipesNoAsk"> <span data-en="Don't ask again">Não perguntar de novo</span></label><span style="flex:1"></span><button class="btn sm" onclick="pipesSkip()" data-en="Play without importing">Jogar sem importar</button><button class="btn play sm" onclick="pipesBrowse()" data-en="Choose the folder">Escolher a pasta</button></div>
+  </div></div>
+
   <div class="modal" id="alert"><div class="dlg">
     <h3 id="alertT"></h3><p id="alertP"></p>
     <div class="acts"><button class="btn play sm" onclick="closeModal('alert')">OK</button></div>
@@ -727,7 +735,26 @@ function play(){
   if (S && S.busy === 'idle' && !S.dlss && !S.fsr && !upscaleOk()) return openUpscale();
   playGo();
 }
-function playGo(){ W = null; send('play'); }
+// Then, with no pipelines list yet, the offer to import one made by another copy of the engine.
+function playGo(){
+  if (S && S.busy === 'idle' && S.pipes === false && !pipesOk()) return openPipes();
+  playNow();
+}
+function playNow(){ W = null; send('play'); }
+function pipesOk(){ try { return localStorage.getItem('opti-pipes-ok') === '1'; } catch (e) { return false; } }
+// The import asked for from the offer: once it is done, Play goes on.
+let WANT_PIPES = false;
+function openPipes(){ $('pipesNoAsk').checked = false; $('pipes').classList.add('on'); }
+function pipesKeep(){ if ($('pipesNoAsk').checked) { try { localStorage.setItem('opti-pipes-ok', '1'); } catch (e) {} } closeModal('pipes'); }
+function pipesSkip(){ pipesKeep(); playNow(); }
+function pipesBrowse(){ closeModal('pipes'); WANT_PIPES = true; send('pipesbrowse'); }
+function onPipes(m){
+  if (!WANT_PIPES) return;
+  WANT_PIPES = false;
+  if (m.ok) setTimeout(playNow, 0);
+  // The folder dialog closed without a choice: back to the offer (a failure says why in an alert).
+  else if (m.cancel) openPipes();
+}
 function upscaleOk(){ try { return localStorage.getItem('opti-upscale-ok') === '1'; } catch (e) { return false; } }
 // A download asked for from the notice: once its files are here, Play goes on.
 let WANT_UP = null;
@@ -981,6 +1008,7 @@ function onMessage(m){
   else if (m.t === 'video' && BGV && !BGV.getAttribute('src')) { BGV.src = m.src; BGV.play().catch(() => {}); }
   else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
   else if (m.t === 'leftovers') showLeftovers(m.bytes);
+  else if (m.t === 'pipes') onPipes(m);
   else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
 }
 let PENDING = null, PTIMER = 0;
@@ -1034,6 +1062,7 @@ function demo(cmd){
   if (cmd === 'leftoversclear') { onMessage({t:'alert', title:L('Arquivos antigos apagados','Old files deleted'), text:'(demo) 9.0 GB'}); return onMessage({t:'leftovers', bytes:0}); }
   if (cmd === 'saves') return onMessage({t:'saves', ok:true, folder:'%LOCALAPPDATA%\\opti-vicity\\data\\7952987A\\saves\\0009000000000001\\00000000-0000-0000-0000-00007952987a', last:Date.now()-3600e3, waiting:true, importing:false});
   if (cmd === 'play') return demoRun();
+  if (cmd === 'pipesbrowse') return demoPipes();
   if (cmd === 'update') return demoUpdate();
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', version:'2.0.0', build:'demo', update: /update/.test(location.hash) ? '2.0.1' : null, busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
@@ -1048,8 +1077,19 @@ function demo(cmd){
   if (/about/.test(location.hash)) toggleAbout(true);
   // (#upscale: Play with no DLSS or FSR files, the notice first.)
   if (/upscale/.test(location.hash)) { S.dlss = false; S.fsr = false; S.cfg.upscaler = 'game'; setTimeout(play, 300); }
+  // (#pipes: Play with no pipelines list, the import offer first.)
+  if (/pipes/.test(location.hash)) { S.pipes = false; setTimeout(play, 300); }
   // (#leftovers: the notice about old versions' files.)
   if (/leftovers/.test(location.hash)) setTimeout(() => onMessage({t:'leftovers', bytes: 9.04*1073741824}), 300);
+}
+// The demo's pipelines import (#pipes): the copy's progress, then Play goes on.
+function demoPipes(){
+  const st = (o) => onMessage(Object.assign({}, S, {t:'state'}, o));
+  st({busy:'preparing'});
+  const ph = L('Importando os pipelines…','Importing the pipelines…');
+  onMessage({t:'phase', text:ph});
+  for (let i = 1; i <= 10; i++) setTimeout(() => onMessage({t:'progress', done:i*120, total:1200, phase:ph}), i*150);
+  setTimeout(() => { st({busy:'idle', pipes:true}); onMessage({t:'pipes', ok:true}); }, 1700);
 }
 // The demo's update (#update): the new exe fetched, then the window would close.
 function demoUpdate(){
