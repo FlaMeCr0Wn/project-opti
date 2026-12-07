@@ -206,13 +206,14 @@ fn card_loop(from: Receiver<(Card, super::perf::Size)>) {
     }
 }
 
-/// The pipelines' notice in the middle of the output: the launcher's pill, filled as `made` of
-/// `of` are, `title` and the count on it.
-pub(crate) fn pipelines_notice(title: &str, made: u64, of: u64) {
+/// The pipelines' notice: the launcher's pill, filled as `made` of `of` are, `title` and the count
+/// on it. In the middle of the output while the title is held, at the middle of its bottom once
+/// it plays (`in_play`).
+pub(crate) fn pipelines_notice(title: &str, made: u64, of: u64, in_play: bool) {
     let (_, height) = output();
     let done = if of == 0 { 1.0 } else { made as f32 / of as f32 };
     let canvas = ours::pill(title, &format!("{made} / {of}"), done, small::scale(height));
-    super::show_painted_at_top(shows(Arc::new((canvas.w, canvas.h, straight(&canvas.px)))));
+    super::show_painted_at_top(shows(Arc::new((canvas.w, canvas.h, straight(&canvas.px)))), in_play);
 }
 
 /// Premultiplied RGBA bytes as straight-alpha pixels.

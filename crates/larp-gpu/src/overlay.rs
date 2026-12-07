@@ -176,6 +176,9 @@ enum Content {
 static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
+/// (opti-vicity) Whether the painted picture at the top's place goes at the middle of the
+/// output's bottom instead of its middle ([`show_painted_at_top`]).
+static TOP_LOW: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
 /// place hiding does not clear [`SHOWN`] while the other is being shown.
 static CHANGING: Mutex<()> = Mutex::new(());
@@ -242,8 +245,10 @@ pub(crate) fn show_at_top(panel: Panel) {
 }
 
 /// Shows at the top's place, from the next present on, the picture `painter` paints: a painted
-/// picture is blended in the middle of the output (opti-vicity's pipelines' notice).
-pub(crate) fn show_painted_at_top(painter: Painter) {
+/// picture is blended in the middle of the output (opti-vicity's pipelines' notice); with `low`
+/// (the title already playing), at the middle of its bottom.
+pub(crate) fn show_painted_at_top(painter: Painter, low: bool) {
+    TOP_LOW.store(low, Ordering::Release);
     put_content(Place::Top, Content::Painted(painter));
 }
 
@@ -1120,6 +1125,10 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
+            // (opti-vicity) In play, the pipelines' notice sits low, clear of the picture's middle.
+            Place::Top if crate::overlay::TOP_LOW.load(std::sync::atomic::Ordering::Acquire) => {
+                ((width - f.Width) / 2, height - f.Height - (60 * height).div_ceil(941).min(height - f.Height))
+            }
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))

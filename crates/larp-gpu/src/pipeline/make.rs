@@ -1517,7 +1517,7 @@ fn progress() {
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64, bool, (u32, u32))> = None;
+        let mut shown: Option<(u64, u64, bool, (u32, u32), bool)> = None;
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
         loop {
@@ -1583,15 +1583,16 @@ fn progress() {
             }
             // (Painted again for a new output's size too: the picture is painted for one.)
             let output = crate::overlay::painted::output();
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache, output)) {
-                shown = Some((made, of, loading_cache, output));
-                // opti-vicity: the launcher's pill in the middle, in place of the panel at the top
-                // (`progress_panel`, kept for `LARP_PIPELINES_PANEL=larp`).
+            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache, output, hold)) {
+                shown = Some((made, of, loading_cache, output, hold));
+                // opti-vicity: the launcher's pill in place of the panel at the top (`progress_panel`,
+                // kept for `LARP_PIPELINES_PANEL=larp`): in the middle while the title is held, low in
+                // play.
                 if larp_notice() {
                     crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
                 } else {
                     let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-                    crate::overlay::painted::pipelines_notice(larp_core::i18n::text(key), made, of);
+                    crate::overlay::painted::pipelines_notice(larp_core::i18n::text(key), made, of, !hold);
                 }
             }
         }
