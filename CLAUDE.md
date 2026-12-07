@@ -16,7 +16,7 @@
   diff do `amd-test` mesclado no `main` do larp (só `crates apps/larp shaders locales`). Dele sai o `larp.exe` que vai
   como `opti-vicity-amd.exe` no `engine-amd.zip`; numa placa AMD o launcher roda esse (`settings::amd_engine`).
   Mudança no launcher: faça no `engine-nvidia` e mescle no `engine-amd`.
-- Motor no larp `main` bcbd0f1 (v1.2.3 e mais), sem o idioma russo (`ru.json`, fora a pedido); AMD na tag `v1.2.3-amd.1` (652b248; o larp publica a AMD em tags que o `amd-test` não acompanha) mesclada nele (clone em `repos\larp-git`, ramo `opti-amd`). Para atualizar, aplique como patch o
+- Motor no larp `main` 54c5a3d (v1.2.3 e mais; mimalloc no `apps/larp/src/lib.rs`, alocador dos dois exes), sem o idioma russo (`ru.json`, fora a pedido); AMD na tag `v1.2.3-amd.2` (dfb8574; o larp publica a AMD em tags que o `amd-test` não acompanha) mesclada nele (clone em `repos\larp-git`, ramo `opti-amd`). Para atualizar, aplique como patch o
   `git diff <antigo> <novo>` de `crates apps/larp shaders locales` (sem `apps/larp/src/main.rs`) e o do `main.rs`
   reescrito para `apps/larp/src/lib.rs`; ajuste à mão o que for rejeitado e confira com
   `diff -rq --strip-trailing-cr` contra o clone.
