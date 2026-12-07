@@ -1,5 +1,5 @@
 # The engine's compiled shaders the launcher downloads on NVIDIA and other cards (engine-nvidia.zip on this repo's release).
 # Written by scripts\build-launcher.ps1 -Package; empty: none published.
-tag=engine-2026-12-06b
+tag=engine-2026-12-07
 size=11002697
-sha256=f0b289d77567f45cdb44180e06e6aaae61ff1896096a6703b034c153d5f6a00c
+sha256=9509a7b508c17b4fa62f32522fea949cfbd745e8dfa70b9ceecc7d1dd6d75a81
