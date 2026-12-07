@@ -323,6 +323,15 @@
   .sact:disabled{opacity:.5;cursor:default}
   .sact svg{flex:none;color:var(--pink)} .sact b{font-size:14px;font-weight:500} .sact small{display:block;color:var(--ink2);font-size:12px;margin-top:2px}
   .chk{font-size:12px;color:var(--ink2);display:flex;gap:6px;align-items:center}
+  /* The notice before Play with no DLSS or FSR: the same small scene twice, the left one as the
+     game's own upscaler leaves it (soft, a trail behind what moves), the right one sharp. */
+  .cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:2px auto 10px;max-width:380px}
+  .cmp figure{margin:0}
+  .cmp canvas{width:100%;aspect-ratio:16/9;border-radius:12px;display:block;box-shadow:inset 0 0 0 1px var(--line)}
+  .cmp figcaption{font-size:11.5px;color:var(--ink3);text-align:center;margin-top:6px}
+  .cmp figcaption b{color:var(--ink2);font-weight:500}
+  #upscale .note{margin:8px 0 10px;padding:10px 13px}
+  #upscale p{margin-bottom:10px}
   .chk input{accent-color:var(--pink)}
   .chk[hidden]{display:none}
   .drop{position:absolute;inset:0;z-index:20;display:none;place-items:center;background:rgba(20,10,35,.55);backdrop-filter:blur(6px);pointer-events:none}
@@ -522,6 +531,18 @@ Seu progresso não é apagado: fica guardado em save-backups (botão Ver backups
     <div class="acts"><label class="chk"><input type="checkbox" id="leftNoAsk"> <span data-en="Don't warn again">Não avisar de novo</span></label><span style="flex:1"></span><button class="btn sm" onclick="leftKeep()" data-en="Not now">Agora não</button><button class="btn play sm" id="leftGo" onclick="leftClean()"></button></div>
   </div></div>
 
+  <!-- Play with no DLSS or FSR files: the game's own upscaler, soft and with a trail. -->
+  <div class="modal" id="upscale"><div class="dlg">
+    <h3 data-en="No DLSS or FSR yet: the picture will be soft">Sem DLSS ou FSR, a imagem fica borrada</h3>
+    <p data-en="Without the DLSS or FSR files the game uses its own upscaler: a soft picture that leaves a trail when the camera moves. DLSS and FSR rebuild the picture at your screen's resolution.">Sem os arquivos do DLSS ou do FSR o jogo usa o upscaler dele: a imagem fica borrada e deixa rastro quando a câmera se move. O DLSS e o FSR reconstroem a imagem na resolução da sua tela.</p>
+    <div class="cmp">
+      <figure><canvas id="cmpLow" width="480" height="270"></canvas><figcaption><b data-en="The game's own">Do jogo</b> · <span data-en="soft, with a trail">borrada, com rastro</span></figcaption></figure>
+      <figure><canvas id="cmpHigh" width="480" height="270"></canvas><figcaption><b id="cmpHighT">DLSS</b> · <span data-en="your screen">sua tela</span></figcaption></figure>
+    </div>
+    <div class="note" id="upscaleWhy"></div>
+    <div class="acts"><label class="chk"><input type="checkbox" id="upscaleNoAsk"> <span data-en="Don't warn again">Não avisar de novo</span></label><span style="flex:1"></span><span id="upscaleActs" style="display:contents"></span></div>
+  </div></div>
+
   <div class="modal" id="alert"><div class="dlg">
     <h3 id="alertT"></h3><p id="alertP"></p>
     <div class="acts"><button class="btn play sm" onclick="closeModal('alert')">OK</button></div>
@@ -700,7 +721,77 @@ function renderMeter(){
   else meter(dot('ok') + (S.engineFiles ? L('Pronto para jogar','Ready to play') : L('Pronto · o Jogar baixa antes os arquivos do motor','Ready · Play first fetches the engine\'s files')), null);
 }
 
-function play(){ W = null; send('play'); }
+// Play: with neither DLSS's nor FSR's files the game runs its own upscaler (soft, a trail behind
+// what moves); that is said first, with the download that fits the card.
+function play(){
+  if (S && S.busy === 'idle' && !S.dlss && !S.fsr && !upscaleOk()) return openUpscale();
+  playGo();
+}
+function playGo(){ W = null; send('play'); }
+function upscaleOk(){ try { return localStorage.getItem('opti-upscale-ok') === '1'; } catch (e) { return false; } }
+// A download asked for from the notice: once its files are here, Play goes on.
+let WANT_UP = null;
+// An NVIDIA RTX card (DLSS needs one).
+function rtxCard(){ const g = (S && S.pc && S.pc.gpu) || ''; return /rtx/i.test(g); }
+function openUpscale(){
+  const rtx = rtxCard();
+  const acts = [`<button class="btn sm" onclick="upscaleGo()">${L('Jogar assim mesmo','Play anyway')}</button>`];
+  let why;
+  if (rtx) {
+    why = L('<b>Sua placa NVIDIA RTX pode usar o DLSS.</b> Os arquivos (~63 MB) vêm do GitHub da própria NVIDIA e ficam ao lado do launcher; com eles o modo Automático usa o DLSS. Depois de baixar, o jogo abre sozinho.',
+      '<b>Your NVIDIA RTX card can use DLSS.</b> Its files (~63 MB) come from NVIDIA\x27s own GitHub and stay beside the launcher; with them Automatic uses DLSS. Once fetched, the game starts by itself.');
+    acts.push(`<button class="btn sm" onclick="upscaleFetch('fsr')">${L('Baixar o AMD FSR','Get AMD FSR')}</button>`);
+    acts.push(`<button class="btn play sm" onclick="upscaleFetch('dlss')">${L('Baixar o DLSS e jogar','Get DLSS and play')}</button>`);
+  } else {
+    why = L('<b>O AMD FSR funciona em qualquer placa.</b> Os arquivos (~87 MB) vêm do GitHub da AMD e ficam ao lado do launcher; com eles o modo Automático usa o FSR. Depois de baixar, o jogo abre sozinho.',
+      '<b>AMD FSR works on any card.</b> Its files (~87 MB) come from AMD\x27s GitHub and stay beside the launcher; with them Automatic uses FSR. Once fetched, the game starts by itself.');
+    acts.push(`<button class="btn play sm" onclick="upscaleFetch('fsr')">${L('Baixar o FSR e jogar','Get FSR and play')}</button>`);
+  }
+  $('cmpHighT').textContent = rtx ? 'DLSS' : 'AMD FSR';
+  $('upscaleWhy').innerHTML = why;
+  $('upscaleActs').innerHTML = acts.join('');
+  $('upscaleNoAsk').checked = false;
+  $('upscale').classList.add('on');
+  drawCmp();
+}
+function upscaleKeep(){ if ($('upscaleNoAsk').checked) { try { localStorage.setItem('opti-upscale-ok', '1'); } catch (e) {} } closeModal('upscale'); }
+function upscaleGo(){ upscaleKeep(); playGo(); }
+function upscaleFetch(up){ closeModal('upscale'); WANT_UP = up; send(up === 'dlss' ? 'nvidia' : 'amd'); }
+// The comparison: one small evening scene; the left one drawn small and blown up soft, with
+// faded copies of the palm beside it (the trail), the right one sharp.
+function drawScene(x, w, h, palms){
+  const sky = x.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#3b1d6e'); sky.addColorStop(.45, '#c3489a'); sky.addColorStop(.75, '#ff8a5c'); sky.addColorStop(1, '#ffc46b');
+  x.fillStyle = sky; x.fillRect(0, 0, w, h);
+  x.fillStyle = '#ffe3a1'; x.beginPath(); x.arc(w * .68, h * .62, h * .2, 0, Math.PI * 2); x.fill();
+  x.fillStyle = '#2b1747';
+  const towers = [[.04,.42,.07],[.12,.3,.06],[.19,.5,.08],[.28,.22,.05],[.34,.46,.07],[.43,.36,.06],[.5,.55,.05],[.82,.4,.06],[.89,.28,.07],[.96,.48,.05]];
+  for (const [l, t, wd] of towers) x.fillRect(l * w, t * h + h * .25, wd * w, h);
+  for (const [at, alpha] of palms) palm(x, w, h, at, alpha);
+  x.fillStyle = '#1d1030'; x.fillRect(0, h * .9, w, h * .1);
+}
+// A palm: its trunk and five leaves, its foot at `at` of the width.
+function palm(x, w, h, at, alpha){
+  x.globalAlpha = alpha; x.strokeStyle = '#2b1747'; x.lineCap = 'round'; x.lineWidth = Math.max(1, w * .012);
+  const top = at - .02;
+  x.beginPath(); x.moveTo(w * at, h); x.quadraticCurveTo(w * (at + .02), h * .7, w * top, h * .42); x.stroke();
+  x.lineWidth = Math.max(1, w * .009);
+  for (const [dx, dy] of [[-.09,.08],[-.06,-.04],[.02,-.07],[.08,-.01],[.09,.09]]) {
+    x.beginPath(); x.moveTo(w * top, h * .42); x.quadraticCurveTo(w * (top + dx * .6), h * (.42 + dy - .06), w * (top + dx), h * (.42 + dy)); x.stroke();
+  }
+  x.globalAlpha = 1;
+}
+function drawCmp(){
+  const hi = $('cmpHigh');
+  drawScene(hi.getContext('2d'), hi.width, hi.height, [[.6, 1]]);
+  // The game's own: a quarter as wide with its trail, then blown up smooth and soft.
+  const small = document.createElement('canvas'); small.width = 120; small.height = 68;
+  drawScene(small.getContext('2d'), small.width, small.height, [[.52, .22], [.56, .4], [.6, 1]]);
+  const lo = $('cmpLow'), lx = lo.getContext('2d');
+  lx.imageSmoothingEnabled = true; lx.filter = 'blur(2px)';
+  lx.drawImage(small, 0, 0, lo.width, lo.height);
+  lx.filter = 'none';
+}
 function update(){ W = null; send('update'); }
 const WIN_ICONS = {
   full: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
@@ -873,6 +964,8 @@ addEventListener('mousedown', e => {
 function onMessage(m){
   if (m.t === 'state') {
     S = m;
+    // The files the upscaler notice fetched are here: Play goes on by itself.
+    if (WANT_UP && S[WANT_UP] && S.busy === 'idle') { WANT_UP = null; setTimeout(playGo, 0); }
     render();
   }
   else if (m.t === 'ram') { R = m; renderRam(); }
@@ -953,6 +1046,8 @@ function demo(cmd){
   if (/settings/.test(location.hash)) openSheet(/sh/.test(location.hash) ? 'sh' : 'g');
   if (/controls/.test(location.hash)) toggleControls(true);
   if (/about/.test(location.hash)) toggleAbout(true);
+  // (#upscale: Play with no DLSS or FSR files, the notice first.)
+  if (/upscale/.test(location.hash)) { S.dlss = false; S.fsr = false; S.cfg.upscaler = 'game'; setTimeout(play, 300); }
   // (#leftovers: the notice about old versions' files.)
   if (/leftovers/.test(location.hash)) setTimeout(() => onMessage({t:'leftovers', bytes: 9.04*1073741824}), 300);
 }
