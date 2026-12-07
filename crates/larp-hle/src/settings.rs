@@ -1144,6 +1144,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn antilag2_takes_its_two_values_by_text_or_number() {
+        let s = SETTINGS.iter().find(|s| s.key == "antilag2").expect("the anti-lag option");
+        assert_eq!(parse(s, "off"), Some(Some(0)));
+        assert_eq!(parse(s, "on"), Some(Some(1)));
+        assert_eq!(parse(s, "0"), Some(Some(0)));
+        assert_eq!(parse(s, "1"), Some(Some(1)));
+        assert_eq!(parse(s, "boost"), None);
+    }
+
     /// `upscaler_mode` read from a variable of its own, so no other test
     /// or the user's environment can race it.
     fn scale_from_env(value: &str) -> Option<(String, f64)> {
@@ -1179,15 +1189,5 @@ mod tests {
         assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
         assert_eq!(scale_from_env("0.2"), None);
         assert_eq!(scale_from_env("junk"), None);
-    }
-
-    #[test]
-    fn antilag2_takes_its_two_values_by_text_or_number() {
-        let s = SETTINGS.iter().find(|s| s.key == "antilag2").expect("the anti-lag option");
-        assert_eq!(parse(s, "off"), Some(Some(0)));
-        assert_eq!(parse(s, "on"), Some(Some(1)));
-        assert_eq!(parse(s, "0"), Some(Some(0)));
-        assert_eq!(parse(s, "1"), Some(Some(1)));
-        assert_eq!(parse(s, "boost"), None);
     }
 }
